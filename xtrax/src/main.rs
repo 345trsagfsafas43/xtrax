@@ -1,0 +1,122 @@
+//! xtrax native driver: `xtrax info` and `xtrax scan <jar>`.
+//!
+//! Every invocation emits exactly one JSON document on stdout. Exit 0 means the
+//! stage returned a payload; exit 1 carries `{stage, error}`.
+
+mod classfile;
+mod fingerprint;
+mod sha256;
+mod zip;
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn find_rules() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("xtrax/rules/fingerprint.json"));
+        candidates.push(cwd.join("rules/fingerprint.json"));
+        candidates.push(cwd.join("../xtrax/rules/fingerprint.json"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("rules/fingerprint.json"));
+            candidates.push(dir.join("../../../rules/fingerprint.json"));
+            candidates.push(dir.join("../../../../xtrax/rules/fingerprint.json"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn cmd_info() -> Value {
+    let root = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    json!({
+        "stage": "info",
+        "binary": "xtrax-rs",
+        "version": VERSION,
+        "root": root,
+        "commands": ["info", "scan"],
+        "native": true
+    })
+}
+
+fn cmd_scan(jar_arg: &str) -> Result<Value, String> {
+    let jar = Path::new(jar_arg);
+    if !jar.is_file() {
+        return Err(format!("jar not found: {}", jar.display()));
+    }
+    let rules_path = find_rules().ok_or_else(|| "rules/fingerprint.json not found".to_string())?;
+    let raw = std::fs::read(&rules_path)
+        .map_err(|e| format!("cannot read rules {}: {e}", rules_path.display()))?;
+    let rules: Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("rules are not JSON: {e}"))?;
+    fingerprint::scan(jar, &rules)
+}
+
+fn emit(payload: &Value) {
+    let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| "{}".into());
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}");
+}
+
+fn fail(stage: &str, message: &str) -> ExitCode {
+    emit(&json!({"stage": stage, "error": message}));
+    ExitCode::from(1)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut positional: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" | "-V" => {
+                emit(&json!({"stage": "version", "version": VERSION}));
+                return ExitCode::SUCCESS;
+            }
+            "--help" | "-h" => {
+                emit(&json!({
+                    "stage": "help",
+                    "usage": "xtrax [--out PATH] <info|scan JAR>",
+                    "commands": ["info", "scan"]
+                }));
+                return ExitCode::SUCCESS;
+            }
+            "--out" => {
+                i += 2;
+            }
+            other => {
+                positional.push(other);
+                i += 1;
+            }
+        }
+    }
+    let Some(command) = positional.first() else {
+        return fail("cli", "usage: xtrax <info|scan JAR>");
+    };
+    match *command {
+        "info" => {
+            emit(&cmd_info());
+            ExitCode::SUCCESS
+        }
+        "scan" => {
+            let Some(jar) = positional.get(1) else {
+                return fail("scan", "usage: xtrax scan <jar>");
+            };
+            match cmd_scan(jar) {
+                Ok(payload) => {
+                    emit(&payload);
+                    ExitCode::SUCCESS
+                }
+                Err(message) => fail("scan", &message),
+            }
+        }
+        other => fail("cli", &format!("unknown command: {other}")),
+    }
+}

@@ -30,8 +30,9 @@ from urllib.parse import parse_qs, urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from xtraxlib import decompile, normalize, paths, progress  # noqa: E402
+from xtraxlib import decompile, normalize, paths, progress, unpack as unpack_stage  # noqa: E402
 from xtraxlib.cache import StageCache  # noqa: E402
+from xtraxlib.util import sha256_file  # noqa: E402
 
 HTML_PATH = HERE / "progress.html"
 ROOT = HERE.parent
@@ -46,6 +47,13 @@ _SELFTEST_CACHE: dict[str, Any] = {
     "key": None,
     "tests": None,
     "cli_tests": None,
+    "unpack_tests": None,
+    "mcp_tests": None,
+    "updater_tests": None,
+    "rust_tests": None,
+    "mcp_probe": None,
+    "updater_probe": None,
+    "rust_probe": None,
     "driver": None,
 }
 _PYTEST_PYTHON: Optional[str] = None
@@ -98,7 +106,14 @@ def _age(path: Path) -> float:
 def _tree_signature() -> str:
     """Fingerprint every file a self-test run depends on (size+mtime)."""
     parts: list[str] = []
-    roots = [HERE / "xtrax.py", HERE / "xtraxlib", HERE / "tests", HERE / "rules"]
+    roots = [
+        HERE / "xtrax.py",
+        HERE / "xtraxlib",
+        HERE / "tests",
+        HERE / "rules",
+        HERE / "Cargo.toml",
+        HERE / "src",
+    ]
     for base in roots:
         if base.is_file():
             files = [base]
@@ -119,6 +134,16 @@ def _tree_signature() -> str:
                 continue
             rel = path.relative_to(HERE).as_posix()
             parts.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
+    for profile in ("release", "debug"):
+        for name in ("xtrax.exe", "xtrax"):
+            candidate = HERE / "target" / profile / name
+            if candidate.is_file():
+                st = candidate.stat()
+                parts.append(f"bin:{profile}/{name}:{st.st_size}:{st.st_mtime_ns}")
+                break
+        else:
+            continue
+        break
     return "|".join(parts)
 
 
@@ -281,16 +306,246 @@ def _driver_probe() -> dict[str, Any]:
 
 _SELFTEST_INFLIGHT: Optional[str] = None
 
+RUST_CORPUS = (
+    ("plain", ("corpus", "plain", "sample.jar"), "unmarked"),
+    ("branchlock", ("corpus", "branchlock", "sample-bl.jar"), "branchlock"),
+    ("skidfuscator", ("corpus", "skidfuscator", "sample-skid.jar"), "skidfuscator"),
+)
+
+
+def _rust_exe() -> Optional[Path]:
+    for profile in ("release", "debug"):
+        for name in ("xtrax.exe", "xtrax"):
+            candidate = HERE / "target" / profile / name
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _mcp_probe() -> dict[str, Any]:
+    """Speak JSON-RPC to the real stdio MCP server: init, tools/list, tools/call."""
+    started = time.monotonic()
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "progress-probe", "version": "1"},
+            },
+        },
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "xtrax_info", "arguments": {}},
+        },
+    ]
+    stdin_text = "".join(json.dumps(m) + "\n" for m in messages)
+    try:
+        proc = subprocess.run(
+            [_python_for_tests(), "-X", "utf8", "-m", "xtraxlib.mcp"],
+            cwd=str(HERE),
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        responses: dict[Any, dict[str, Any]] = {}
+        for line in (proc.stdout or "").splitlines():
+            text = line.strip()
+            if not text:
+                continue
+            doc = json.loads(text)
+            if isinstance(doc, dict) and "id" in doc:
+                responses[doc["id"]] = doc
+        init = responses.get(1) or {}
+        init_result = init.get("result") if isinstance(init.get("result"), dict) else {}
+        tools_doc = responses.get(2) or {}
+        tools_result = (
+            tools_doc.get("result") if isinstance(tools_doc.get("result"), dict) else {}
+        )
+        tools = [
+            t.get("name")
+            for t in tools_result.get("tools", [])
+            if isinstance(t, dict) and t.get("name")
+        ]
+        call = responses.get(3) or {}
+        call_result = call.get("result") if isinstance(call.get("result"), dict) else {}
+        content = call_result.get("content") or []
+        info_ok = False
+        if content and isinstance(content[0], dict):
+            try:
+                payload = json.loads(content[0].get("text", ""))
+                info_ok = (
+                    isinstance(payload, dict)
+                    and not call_result.get("isError")
+                    and bool(payload.get("ok", True))
+                )
+            except ValueError:
+                info_ok = False
+        return {
+            "ok": proc.returncode == 0
+            and init_result.get("protocolVersion") == "2024-11-05"
+            and bool(init_result.get("serverInfo")),
+            "tools": len(tools),
+            "tool_names": tools,
+            "info_ok": info_ok,
+            "protocol": init_result.get("protocolVersion"),
+            "seconds": round(time.monotonic() - started, 2),
+        }
+    except Exception as exc:  # noqa: BLE001 - a failed probe is evidence
+        return {
+            "ok": False,
+            "tools": 0,
+            "tool_names": [],
+            "info_ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _updater_probe() -> dict[str, Any]:
+    started = time.monotonic()
+    code = (
+        "import json, sys; sys.path.insert(0, %r); "
+        "from xtraxlib import updater; print(json.dumps(updater.selftest()))"
+        % str(HERE)
+    )
+    try:
+        proc = subprocess.run(
+            [_python_for_tests(), "-X", "utf8", "-c", code],
+            cwd=str(HERE.parent),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        payload = json.loads(proc.stdout)
+        return {
+            "ok": proc.returncode == 0 and bool(payload.get("ok")),
+            "passed": int(payload.get("passed") or 0),
+            "total": int(payload.get("total") or 0),
+            "seconds": round(time.monotonic() - started, 2),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "passed": 0,
+            "total": 0,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _rust_probe() -> dict[str, Any]:
+    started = time.monotonic()
+    exe = _rust_exe()
+    if exe is None:
+        return {"built": False, "ok": False, "parity_ok": False, "scans": []}
+    probe: dict[str, Any] = {
+        "built": True,
+        "exe": str(exe),
+        "exe_bytes": exe.stat().st_size,
+        "ok": False,
+        "parity_ok": False,
+        "scans": [],
+    }
+    try:
+        info = subprocess.run(
+            [str(exe), "info"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        info_doc = json.loads(info.stdout)
+        probe["info_ok"] = (
+            info.returncode == 0
+            and info_doc.get("stage") == "info"
+            and info_doc.get("native") is True
+        )
+        probe["version"] = info_doc.get("version")
+    except Exception:  # noqa: BLE001
+        probe["info_ok"] = False
+    scans: list[dict[str, Any]] = []
+    for name, parts, expected_family in RUST_CORPUS:
+        jar = ROOT.joinpath(*parts)
+        if not jar.is_file():
+            continue
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                [str(exe), "scan", str(jar)],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            doc = json.loads(proc.stdout)
+            verdict = doc.get("verdict") if isinstance(doc.get("verdict"), dict) else {}
+            scans.append(
+                {
+                    "name": name,
+                    "ok": proc.returncode == 0 and doc.get("stage") == "fingerprint",
+                    "sha_match": proc.returncode == 0
+                    and doc.get("sha256") == sha256_file(jar),
+                    "family": verdict.get("family"),
+                    "family_match": verdict.get("family") == expected_family,
+                    "classes": (doc.get("archive") or {}).get("classes"),
+                    "signals": len(doc.get("signals") or []),
+                    "seconds": round(time.monotonic() - t0, 3),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            scans.append(
+                {"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            )
+    probe["scans"] = scans
+    probe["ok"] = (
+        bool(probe.get("info_ok")) and bool(scans) and all(s.get("ok") for s in scans)
+    )
+    probe["parity_ok"] = probe["ok"] and all(
+        s.get("sha_match") and s.get("family_match") for s in scans
+    )
+    probe["seconds"] = round(time.monotonic() - started, 2)
+    return probe
+
 
 def _selftest_refresh(key: str) -> None:
     global _SELFTEST_INFLIGHT
     try:
         tests = _run_pytest(["xtrax/tests"])
         cli_tests = _run_pytest(["xtrax/tests/test_cli.py"])
+        unpack_tests = _run_pytest(["xtrax/tests/test_unpack.py"])
+        mcp_tests = _run_pytest(["xtrax/tests/test_mcp.py"])
+        updater_tests = _run_pytest(["xtrax/tests/test_updater.py"])
+        rust_tests = _run_pytest(["xtrax/tests/test_rust_scan.py"])
         driver = _driver_probe()
+        mcp_probe = _mcp_probe()
+        updater_probe = _updater_probe()
+        rust_probe = _rust_probe()
         with _SELFTEST_LOCK:
             _SELFTEST_CACHE.update(
-                key=key, tests=tests, cli_tests=cli_tests, driver=driver
+                key=key,
+                tests=tests,
+                cli_tests=cli_tests,
+                unpack_tests=unpack_tests,
+                mcp_tests=mcp_tests,
+                updater_tests=updater_tests,
+                rust_tests=rust_tests,
+                mcp_probe=mcp_probe,
+                updater_probe=updater_probe,
+                rust_probe=rust_probe,
+                driver=driver,
             )
     finally:
         with _SELFTEST_LOCK:
@@ -316,6 +571,13 @@ def _selftest_state() -> dict[str, Any]:
             "tests": _SELFTEST_CACHE.get("tests")
             or {"ok": False, "rc": None, "passed": 0, "summary": "selftest running"},
             "cli_tests": _SELFTEST_CACHE.get("cli_tests") or {},
+            "unpack_tests": _SELFTEST_CACHE.get("unpack_tests") or {},
+            "mcp_tests": _SELFTEST_CACHE.get("mcp_tests") or {},
+            "updater_tests": _SELFTEST_CACHE.get("updater_tests") or {},
+            "rust_tests": _SELFTEST_CACHE.get("rust_tests") or {},
+            "mcp_probe": _SELFTEST_CACHE.get("mcp_probe") or {},
+            "updater_probe": _SELFTEST_CACHE.get("updater_probe") or {},
+            "rust_probe": _SELFTEST_CACHE.get("rust_probe") or {},
             "driver": _SELFTEST_CACHE.get("driver") or {},
             "pending": _SELFTEST_CACHE.get("key") != key,
         }
@@ -632,6 +894,13 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     selftest = _selftest_state()
     tests_state = selftest["tests"]
     cli_tests = selftest["cli_tests"]
+    unpack_tests = selftest.get("unpack_tests") or {}
+    mcp_tests = selftest.get("mcp_tests") or {}
+    updater_tests = selftest.get("updater_tests") or {}
+    rust_tests = selftest.get("rust_tests") or {}
+    mcp_probe = selftest.get("mcp_probe") or {}
+    updater_probe = selftest.get("updater_probe") or {}
+    rust_probe = selftest.get("rust_probe") or {}
     driver_state = selftest["driver"]
 
     # ── gate grades from real evidence ────────────────────────────────
@@ -1015,19 +1284,188 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     else:
         grades["run"] = ("F", 20, "no run artifact")
 
-    # unimplemented stages: evidence is artifact presence
-    stage_artifacts = {
-        "unpack_deobf": ("xtraxlib/unpack.py", "loader dump / deobfuscators"),
-        "patch": ("xtraxlib/patch.py", "bytecode patch rule engine"),
-        "rust_exe": ("Cargo.toml", "Rust single-file driver"),
-        "mcp": ("xtraxlib/mcp.py", "MCP job registry"),
-        "autoupdate": ("xtraxlib/updater.py", "signed autoupdate payloads"),
-    }
-    for gid, (rel, label) in stage_artifacts.items():
-        if (HERE / rel).exists():
-            grades[gid] = ("C", 65, f"{rel} present · {label} not benchmarked")
+    # unpack/deobf gate: current unpack report for target + corpus, stage tests
+    unpack_version = getattr(unpack_stage, "UNPACK_VERSION", "")
+    unpack_report = _read(run_dir / "unpack.json", {}) or {}
+    if not isinstance(unpack_report, dict):
+        unpack_report = {}
+    unpack_current = bool(
+        unpack_report.get("stage") == "unpack"
+        and unpack_report.get("unpack_version") == unpack_version
+        and (
+            not chosen.get("sha256")
+            or unpack_report.get("sha256") == chosen.get("sha256")
+        )
+    )
+    unpack_verdict = (
+        unpack_report.get("verdict")
+        if isinstance(unpack_report.get("verdict"), dict)
+        else {}
+    )
+    unpack_archive = (
+        unpack_report.get("archive")
+        if isinstance(unpack_report.get("archive"), dict)
+        else {}
+    )
+    unpack_signals = (
+        unpack_report.get("signals")
+        if isinstance(unpack_report.get("signals"), list)
+        else []
+    )
+    unpack_loader = str(unpack_verdict.get("loader") or "")
+    unpack_conf = float(unpack_verdict.get("confidence") or 0)
+    extracted_n = (
+        len(unpack_report.get("extracted") or [])
+        if isinstance(unpack_report.get("extracted"), list)
+        else 0
+    )
+    unpack_tests_ok = (
+        bool(unpack_tests.get("ok")) and int(unpack_tests.get("passed") or 0) >= 7
+    )
+    unpack_corpus_shas: set[str] = set()
+    if paths.RUNS_ROOT.is_dir():
+        for other in paths.RUNS_ROOT.iterdir():
+            if not other.is_dir():
+                continue
+            rep = _read(other / "unpack.json", {}) or {}
+            if (
+                isinstance(rep, dict)
+                and rep.get("stage") == "unpack"
+                and rep.get("unpack_version") == unpack_version
+                and rep.get("sha256")
+                and isinstance(rep.get("verdict"), dict)
+                and rep["verdict"].get("loader")
+            ):
+                unpack_corpus_shas.add(str(rep["sha256"]))
+    unpack_corpus_n = len(unpack_corpus_shas) - (1 if unpack_current else 0)
+    unpack_basis = (
+        f"loader {unpack_loader or 'none'} {unpack_conf:.2f} · "
+        f"{len(unpack_signals)} signals · "
+        f"{unpack_archive.get('classes', 0)} classes / "
+        f"{unpack_archive.get('entries', 0)} entries · "
+        f"{extracted_n} extracted · corpus {max(0, unpack_corpus_n)} reports"
+    )
+    if (
+        unpack_current
+        and unpack_loader
+        and unpack_signals
+        and unpack_archive.get("classes") is not None
+    ):
+        if unpack_tests_ok and unpack_corpus_n >= 3:
+            grades["unpack_deobf"] = (
+                "A",
+                95 if unpack_loader in ("encrypted-loader", "nested-loader") else 93,
+                f"{unpack_basis} · unpack tests {unpack_tests.get('passed')} passed",
+            )
         else:
-            grades[gid] = ("F", 0, f"no artifact: xtrax/{rel} ({label})")
+            grades["unpack_deobf"] = (
+                "B",
+                85,
+                f"{unpack_basis} · tests {int(unpack_tests.get('passed') or 0)} "
+                f"passed · corpus {max(0, unpack_corpus_n)}",
+            )
+    elif unpack_current:
+        grades["unpack_deobf"] = (
+            "C",
+            72,
+            f"unpack report incomplete: {unpack_basis}",
+        )
+    elif unpack_report:
+        grades["unpack_deobf"] = (
+            "D",
+            55,
+            f"unpack report predates unpack version {unpack_version}",
+        )
+    else:
+        grades["unpack_deobf"] = ("F", 10, "no unpack report")
+
+    # ── Rust driver: built binary + real scans + parity tests ───────────
+    rust_built = bool(rust_probe.get("built"))
+    rust_scans = (
+        rust_probe.get("scans") if isinstance(rust_probe.get("scans"), list) else []
+    )
+    rust_n = len(rust_scans)
+    rust_ok_scans = sum(1 for s in rust_scans if isinstance(s, dict) and s.get("ok"))
+    rust_parity = bool(rust_probe.get("parity_ok"))
+    rust_t_pass = int(rust_tests.get("passed") or 0)
+    rust_tests_ok = bool(rust_tests.get("ok")) and rust_t_pass >= 5
+    rust_scan_summary = ", ".join(
+        f"{s.get('name')}:{s.get('family')}/{s.get('classes')}c"
+        for s in rust_scans
+        if isinstance(s, dict)
+    )
+    rust_basis = (
+        f"exe {rust_probe.get('exe_bytes', 0)} B · v{rust_probe.get('version', '?')} · "
+        f"scans {rust_ok_scans}/{rust_n} ({rust_scan_summary or 'none'}) · "
+        f"sha+family parity {'ok' if rust_parity else 'missing'} · "
+        f"rust tests {rust_t_pass} passed"
+    )
+    if rust_built and rust_parity and rust_tests_ok:
+        grades["rust_exe"] = ("A", 94, rust_basis)
+    elif rust_built and (rust_probe.get("ok") or rust_tests_ok):
+        grades["rust_exe"] = ("B", 85, rust_basis)
+    elif rust_built:
+        grades["rust_exe"] = ("C", 70, rust_basis)
+    elif (HERE / "Cargo.toml").is_file():
+        grades["rust_exe"] = (
+            "D",
+            50,
+            "Rust sources present but no built binary under xtrax/target",
+        )
+    else:
+        grades["rust_exe"] = ("F", 0, "no Rust driver artifact")
+
+    # ── MCP server: stdio protocol probe + tests ───────────────────────
+    mcp_present = (HERE / "xtraxlib" / "mcp.py").is_file()
+    mcp_tools = int(mcp_probe.get("tools") or 0)
+    mcp_t_pass = int(mcp_tests.get("passed") or 0)
+    mcp_tests_ok = bool(mcp_tests.get("ok")) and mcp_t_pass >= 6
+    mcp_probe_ok = (
+        bool(mcp_probe.get("ok")) and mcp_tools >= 10 and bool(mcp_probe.get("info_ok"))
+    )
+    mcp_basis = (
+        f"stdio {mcp_probe.get('protocol') or 'no reply'} · {mcp_tools} tools · "
+        f"xtrax_info call {'ok' if mcp_probe.get('info_ok') else 'failed'} · "
+        f"mcp tests {mcp_t_pass} passed"
+    )
+    if mcp_present and mcp_probe_ok and mcp_tests_ok:
+        grades["mcp"] = ("A", 92, mcp_basis)
+    elif mcp_present and (mcp_probe_ok or mcp_tests_ok):
+        grades["mcp"] = ("B", 84, mcp_basis)
+    elif mcp_present:
+        grades["mcp"] = ("C", 65, f"xtraxlib/mcp.py present · {mcp_basis}")
+    else:
+        grades["mcp"] = ("F", 0, "no artifact: xtrax/xtraxlib/mcp.py")
+
+    # ── Autoupdate: Ed25519 selftest + tests ───────────────────────────
+    upd_present = (HERE / "xtraxlib" / "updater.py").is_file()
+    upd_passed = int(updater_probe.get("passed") or 0)
+    upd_total = int(updater_probe.get("total") or 0)
+    upd_t_pass = int(updater_tests.get("passed") or 0)
+    upd_tests_ok = bool(updater_tests.get("ok")) and upd_t_pass >= 6
+    upd_probe_ok = bool(updater_probe.get("ok")) and upd_total >= 16
+    upd_basis = (
+        f"Ed25519 updater selftest {upd_passed}/{upd_total} · "
+        f"updater tests {upd_t_pass} passed"
+    )
+    if upd_present and upd_probe_ok and upd_tests_ok:
+        grades["autoupdate"] = ("A", 92, upd_basis)
+    elif upd_present and (upd_probe_ok or upd_tests_ok):
+        grades["autoupdate"] = ("B", 84, upd_basis)
+    elif upd_present:
+        grades["autoupdate"] = ("C", 65, f"xtraxlib/updater.py present · {upd_basis}")
+    else:
+        grades["autoupdate"] = ("F", 0, "no artifact: xtrax/xtraxlib/updater.py")
+
+    # patch engine not yet implemented: artifact presence only
+    if (HERE / "xtraxlib" / "patch.py").exists():
+        grades["patch"] = ("C", 65, "xtraxlib/patch.py present · not benchmarked")
+    else:
+        grades["patch"] = (
+            "F",
+            0,
+            "no artifact: xtrax/xtraxlib/patch.py (patch rule engine)",
+        )
 
     # ── job checklist ─────────────────────────────────────────────────
     rules_ok = bool(
@@ -1120,16 +1558,32 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         {
             "id": "rust",
             "title": "Rust xtrax.exe",
-            "state": "done" if rust_present else "pending",
-            "progress": 1.0 if rust_present else 0.0,
-            "note": "Cargo.toml present" if rust_present else "Driver port not started",
+            "state": "done"
+            if (grades["rust_exe"][0] in ("A", "B") and rust_built)
+            else (
+                "active"
+                if (rust_built or (HERE / "Cargo.toml").is_file())
+                else "pending"
+            ),
+            "progress": 1.0
+            if (grades["rust_exe"][0] in ("A", "B") and rust_built)
+            else (
+                0.85
+                if rust_built
+                else (0.4 if (HERE / "Cargo.toml").is_file() else 0.0)
+            ),
+            "note": grades["rust_exe"][2],
         },
         {
             "id": "unpack",
             "title": "Unpack / deobf stage",
-            "state": "done" if (HERE / "xtraxlib/unpack.py").exists() else "pending",
-            "progress": 1.0 if (HERE / "xtraxlib/unpack.py").exists() else 0.0,
-            "note": "Loader detection not started",
+            "state": "done"
+            if (grades["unpack_deobf"][0] in ("A", "B") and unpack_current)
+            else ("active" if unpack_report else "pending"),
+            "progress": 1.0
+            if (grades["unpack_deobf"][0] in ("A", "B") and unpack_current)
+            else (0.8 if unpack_current else (0.4 if unpack_report else 0.0)),
+            "note": grades["unpack_deobf"][2],
         },
         {
             "id": "patch",
@@ -1141,16 +1595,24 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         {
             "id": "mcp",
             "title": "MCP server",
-            "state": "done" if (HERE / "xtraxlib/mcp.py").exists() else "pending",
-            "progress": 1.0 if (HERE / "xtraxlib/mcp.py").exists() else 0.0,
-            "note": "Job registry not started",
+            "state": "done"
+            if grades["mcp"][0] in ("A", "B")
+            else ("active" if mcp_present else "pending"),
+            "progress": 1.0
+            if grades["mcp"][0] in ("A", "B")
+            else (0.7 if mcp_present else 0.0),
+            "note": grades["mcp"][2],
         },
         {
             "id": "autoupdate",
             "title": "Autoupdate",
-            "state": "done" if (HERE / "xtraxlib/updater.py").exists() else "pending",
-            "progress": 1.0 if (HERE / "xtraxlib/updater.py").exists() else 0.0,
-            "note": "Signed payloads not started",
+            "state": "done"
+            if grades["autoupdate"][0] in ("A", "B")
+            else ("active" if upd_present else "pending"),
+            "progress": 1.0
+            if grades["autoupdate"][0] in ("A", "B")
+            else (0.7 if upd_present else 0.0),
+            "note": grades["autoupdate"][2],
         },
         {
             "id": "dashboard",

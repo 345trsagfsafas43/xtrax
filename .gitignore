@@ -16,6 +16,9 @@ __pycache__/
 # Build leftovers from the JVM helper
 xtrax/java/*.class
 
+# Rust build directory
+xtrax/target/
+
 # Editors / OS
 .vscode/
 .idea/

@@ -17,11 +17,11 @@ from typing import Any, Optional
 from . import decompile as decompile_stage
 from . import fingerprint as fingerprint_stage
 from . import normalize as normalize_stage
-from . import paths, verify as verify_stage
+from . import paths, unpack as unpack_stage, verify as verify_stage
 from .cache import StageCache
 from .util import read_json, sha256_file, write_json
 
-STAGE_NAMES = ("scan", "decompile", "normalize", "verify", "run")
+STAGE_NAMES = ("scan", "unpack", "decompile", "normalize", "verify", "run")
 
 
 def _emit(payload: dict[str, Any], out: Optional[Path] = None) -> None:
@@ -100,6 +100,47 @@ def _major_of(args: argparse.Namespace, jar: Path, sha: str) -> Optional[int]:
     write_json(work / "fingerprint.json", scan)
     major = scan.get("class_version", {}).get("newest_major")
     return major if isinstance(major, int) else None
+
+
+def cmd_unpack(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    tools = paths.resolve_tools()
+    tool_ids = paths.tool_versions(tools)
+    cache = StageCache(sha, enabled=not args.no_cache)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    params = {
+        "unpack_version": unpack_stage.UNPACK_VERSION,
+        "extract": bool(args.extract),
+    }
+    key = cache.key("unpack", params, tool_ids)
+    slot = cache.open("unpack", key)
+    if slot.hit:
+        cached = read_json(slot.directory / "result.json", default=None)
+        if (
+            isinstance(cached, dict)
+            and cached.get("unpack_version") == unpack_stage.UNPACK_VERSION
+        ):
+            cached["cached"] = True
+            write_json(work / "unpack.json", cached)
+            return cached
+
+    _verbose(args, f"inspecting archive layout of {jar.name} ({sha[:12]})")
+    fp = read_json(work / "fingerprint.json", default=None)
+    scan = fp if isinstance(fp, dict) and fp.get("sha256") == sha else None
+    result = unpack_stage.analyze(
+        jar,
+        scan=scan,
+        extract=bool(args.extract),
+        extract_dir=work / "unpack" / "extracted" if args.extract else None,
+    )
+    result["cached"] = False
+    if not args.no_cache:
+        cache.begin(slot)
+        write_json(slot.directory / "result.json", result)
+        cache.commit(slot)
+    write_json(work / "unpack.json", result)
+    return result
 
 
 def cmd_decompile(args: argparse.Namespace) -> dict[str, Any]:
@@ -274,6 +315,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("jar")
     add_common(p_scan)
     p_scan.set_defaults(func=cmd_scan)
+
+    p_unp = sub.add_parser(
+        "unpack", help="detect loaders/packers and inspect archive layout"
+    )
+    p_unp.add_argument("jar")
+    p_unp.add_argument(
+        "--extract",
+        action="store_true",
+        help="extract embedded archives and opaque resources to work dir",
+    )
+    p_unp.add_argument("--no-scan", action="store_true")
+    add_common(p_unp)
+    p_unp.set_defaults(func=cmd_unpack)
 
     p_dec = sub.add_parser(
         "decompile", help="run the decompile cascade and verify the merge"
