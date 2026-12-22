@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "plain-license-verify-oracle",
+  "note": "Canonical patch oracle: replace sample.License.verify()Z with iconst_1; ireturn. Running the patched jar as 'guest bad' flips status=unlicensed to status=ok without touching any other class.",
+  "rules": [
+    {
+      "id": "license-verify-true",
+      "kind": "method_body",
+      "class": "sample/License",
+      "method": "verify",
+      "descriptor": "()Z",
+      "pattern": "2a b4 00 4c 99 00 05 04 ac 2a b4 00 09 b8 00 50 4c 2a 2b 2a b4 00 0f b6 00 54 b6 00 57 b5 00 4c 2a b4 00 4c ac",
+      "replacement": "04 ac",
+      "max_stack": 1,
+      "max_locals": 1
+    }
+  ]
+}

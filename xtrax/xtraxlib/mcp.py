@@ -26,10 +26,10 @@ import threading
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
-from . import fingerprint as fingerprint_stage
 from . import paths
 from .util import read_json, sha256_file, write_json
 
@@ -83,9 +83,7 @@ class JobRegistry:
         out = {k: v for k, v in job.items() if k not in ("_thread",)}
         return out
 
-    def _argv_for(
-        self, stage: str, jar: Path, extra: Optional[list[str]] = None
-    ) -> list[str]:
+    def _argv_for(self, stage: str, jar: Path, extra: Optional[list[str]] = None) -> list[str]:
         if self._runner is not None:
             return [stage, str(jar), *(extra or [])]
         return [
@@ -142,9 +140,7 @@ class JobRegistry:
             if key is not None:
                 self._by_key[key] = job_id
             self._persist(job)
-            thread = threading.Thread(
-                target=self._execute, args=(job_id, argv), daemon=True
-            )
+            thread = threading.Thread(target=self._execute, args=(job_id, argv), daemon=True)
             job["_thread"] = thread
             thread.start()
             return self._snapshot(job)
@@ -324,9 +320,7 @@ def _find_source(src_root: Path, class_key: str) -> Optional[Path]:
             return candidate
         # jadx and normalized trees may use package prefixes; search suffix.
         suffix = "/".join((*parts[:-1], f"{base}.java"))
-        matches = sorted(
-            p for p in src_root.rglob(f"{base}.java") if p.as_posix().endswith(suffix)
-        )
+        matches = sorted(p for p in src_root.rglob(f"{base}.java") if p.as_posix().endswith(suffix))
         if matches:
             return matches[0]
     return None
@@ -543,11 +537,7 @@ def tool_job(registry: JobRegistry, args: dict[str, Any]) -> dict[str, Any]:
     if not job_id:
         return {"ok": False, "error": "job_id argument required"}
     wait_seconds = float(args.get("wait_seconds") or 0)
-    job = (
-        registry.wait(job_id, wait_seconds)
-        if wait_seconds > 0
-        else registry.get(job_id)
-    )
+    job = registry.wait(job_id, wait_seconds) if wait_seconds > 0 else registry.get(job_id)
     if job is None:
         return {"ok": False, "error": f"unknown job: {job_id}"}
     if args.get("include_jobs"):
@@ -590,7 +580,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "xtrax_unpack",
-        "description": "Detect loaders/packers and archive layout; optional extraction, background job.",
+        "description": (
+            "Detect loaders/packers and archive layout; optional extraction, background job."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -632,7 +624,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "xtrax_job",
-        "description": "Poll a background job; wait_seconds blocks up to 30s without holding an engine.",
+        "description": (
+            "Poll a background job; wait_seconds blocks up to 30s without holding an engine."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -731,16 +725,12 @@ class MCPServer:
 
     def handle(self, message: Any) -> Optional[dict[str, Any]]:
         if isinstance(message, list):
-            return {
-                "batch": [self.handle(item) for item in message if item is not None]
-            }
+            return {"batch": [self.handle(item) for item in message if item is not None]}
         if not isinstance(message, dict):
             return _error(None, -32600, "invalid request")
         request_id = message.get("id")
         method = message.get("method")
-        params = (
-            message.get("params") if isinstance(message.get("params"), dict) else {}
-        )
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
         if not isinstance(method, str):
             return _error(request_id, -32600, "invalid request: method missing")
         if message.get("jsonrpc") != "2.0" and "id" in message:
@@ -767,11 +757,7 @@ class MCPServer:
             }
         if method == "tools/call":
             name = params.get("name")
-            arguments = (
-                params.get("arguments")
-                if isinstance(params.get("arguments"), dict)
-                else {}
-            )
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             handlers = self._handlers()
             handler = handlers.get(str(name))
             if handler is None:

@@ -1,290 +1,284 @@
-# XTRAX — Handoff Brief for the Next AI
+# XTRAX — working reference
 
-Paste-ready brief. Read this file first, then work in the main folder below.
-You may (and should, for large jobs) spawn subagents — see §9 for how.
+`xtrax` is a CLI toolkit for Java `.jar` files: it fingerprints the obfuscator, inspects
+archive layout and loaders, decompiles with a 4-engine JVM cascade, rewrites illegal JVM
+names into legal Java identifiers, verifies the result with `javac`, and applies declarative
+bytecode patch rules. Every command prints one JSON object on stdout; every stage is
+individually addressable and content-hash cached.
 
----
+The project was renamed from `mt`. The old `C:\Users\Daniel\Downloads\jarforge-mt`
+folder is a read-only snapshot from before the rename; do not develop there.
+The Python driver version constant still reads `0.1.6` (`paths.DRIVER_VERSION`), while
+`pyproject.toml` and the Rust crate declare `0.2.0`.
 
-## 0. TL;DR
-
-- **Product name: `xtrax`** (renamed from `mt` by the owner; code still says `mt` / driver 0.1.6 — rename is a task, not done yet).
-- **What it is:** an AI-facing multitool that fingerprints obfuscated Minecraft client `.jar`
-  files, decompiles them with a 4-engine JVM cascade, verifies the recovered Java compiles,
-  merges the best per-class output, and (planned) patches license-check bytecode.
-- **Main working folder:** `C:\Users\Daniel\Downloads\jarforge` ← develop here.
-- **Snapshot/handoff folder:** `C:\Users\Daniel\Downloads\jarforge-mt` — older self-contained
-  copy + evidence. Do not develop in it.
-- **Existing long brief:** `C:\Users\Daniel\Downloads\jarforge-mt\README.md` — read it for
-  measured numbers, JSON contracts, corpus, patch target bytecode. This file (`XTRAX.md`)
-  is the short authoritative brief: direction, grading, repo, subagents, next jobs.
-- **Repo:** yes — **private GitHub repo named `xtrax`** (§8). Not created yet.
+Main working tree: `C:\Users\Daniel\Downloads\jarforge`.
 
 ---
 
-## 1. Goal / what we're trying to accomplish
+## 1. Repo layout
 
-Build `xtrax`, eventually a single-file Rust `xtrax.exe` (plus bundled JVM payload), that:
-
-1. **`scan` / fingerprint** — identify the obfuscator protecting a jar (ZKM/Zelix, qProtect,
-   Branchlock, Skidfuscator, custom loaders, renamed) from archive + class-file structure.
-2. **`normalize`** (next job) — rewrite illegal JVM identifiers (`package 911.911.911;`,
-   `class 911$0157`) into legal Java identifiers so decompiled source can actually be compiled.
-3. **`decompile`** — run Vineflower / CFR / Procyon / jadx in parallel per jar, verify each
-   engine's output with `javac`, merge per class (first clean engine in cascade order wins).
-4. **`verify`** — batch-compile a source tree against the jar via the `DiagCompile` helper,
-   classify diagnostics as source-error vs dependency-error vs name-invalid.
-5. **`patch`** (later) — neutralise a license check by rewriting one method's bytecode
-   (rule-based, gated, original bytes recorded; corpus target already mapped in the long README §5).
-6. Later still: unpack/deobf stage for packed/loader jars, an MCP server (`xtrax mcp`) so
-   subagents can drive stages, and autoupdate (small launcher + versioned payloads).
-
-**Design rules (do not break):**
-- CLI-first, **one JSON object on stdout** per command. No `--json` flag (mockup only).
-- Every stage addressable on its own: `scan`, `decompile`, `verify`, `run` (+ future `normalize`, `patch`).
-- `--out` / `--verbose` are **global** options — they must come **before** the subcommand.
-- Deterministic, hash-keyed cache under `work/cache/<aa>/<sha256>/<stage>/`; warm rerun = 0 s.
-- Rust core eventually; JVM only for the decompiler engines and `javac`. Python driver now.
-- Grade the **tools' work only** (fingerprint/coverage/source-health/operations). Do **not**
-  grade whether a rebuilt jar behaves identically at runtime — owner explicitly cut that gate.
+```
+xtrax/
+  xtrax.py                 entry point: python xtrax.py <command> [options]
+  xtraxlib/
+    cli.py                 argparse front end, JSON emission, all subcommands
+    paths.py               filesystem layout, tool registry, versions
+    cache.py               hash-keyed stage cache (meta.json key, wipe on mismatch)
+    util.py                subprocess runner, sha256, JSON IO
+    classfile.py           class-file constant-pool/attribute parser
+    fingerprint.py         stage 1: archive + bytecode fingerprint
+    unpack.py              stage: loader/packer/archive-layout inspection
+    patch.py               stage: declarative bytecode patch engine
+    decompile.py           stage: parallel engine cascade + per-class merge
+    normalize.py           stage: illegal JVM name -> legal Java identifier rewrite
+    verify.py              stage: javac verify via DiagCompile + diagnostic classifier
+    updater.py             signed update manifest verify / stage / rollback (Ed25519)
+    mcp.py                 MCP stdio server + background job registry
+    progress.py            activity log helper used by the stages
+  rules/fingerprint.json   15 marker rules, rules version 1
+  java/DiagCompile.java    batch javac helper (javax.tools), compiled .class next to it
+  src/*.rs                 Rust driver: main.rs, fingerprint.rs, classfile.rs, zip.rs, sha256.rs
+  Cargo.toml               crate xtrax 0.2.0; deps flate2 1.1, serde_json 1.0
+  tests/                   12 pytest files + conftest.py
+  progress_server.py       live dashboard server (serves progress.html + /api/status)
+  progress.html            dashboard UI
+  xtrax.html               old design mockup only; not wired to anything
+xtrax.cmd                  repo-root Windows shim -> runs xtrax\xtrax.py with Python 3.11
+corpus/                    synthetic license-check client: src, plain/branchlock/skidfuscator jars,
+                           configs (branchlock.json, patch-plain.json)
+tools/                     local JDKs and toolchain (gitignored)
+vendor/                    tool jars and unpacked upstream sources (gitignored)
+work/                      cache/ + runs/ + probe artifacts (gitignored)
+docs/                      evidence JSONs and mockup PNG
+```
 
 ---
 
-## 2. Folders — which is which
+## 2. Entry points and CLI
 
-| Folder | Role |
+```
+xtrax.cmd <command> ...            (repo root; resolves Python 3.11)
+python xtrax.py <command> ...       (from repo root or xtrax/)
+```
+
+Global options go **before** the subcommand: `--verbose` (progress lines on stderr) and
+`--out <file>` (also write the JSON payload to a file).
+
+| Command | Flags | What it does |
+|---|---|---|
+| `info` | — | Resolved tools, discovered JDKs, selected javac, root/work/cache paths. |
+| `scan <jar>` | `--no-cache` | Fingerprint stage. Writes `work/runs/<sha16>/fingerprint.json`. |
+| `unpack <jar>` | `--extract`, `--no-scan`, `--no-cache` | Loader/packer/archive inspection. `--extract` extracts embedded archives, opaque/high-entropy/script entries into `work/runs/<sha16>/unpack/extracted/`. |
+| `patch <jar>` | `--rules <json>` (required), `-o/--output <path>`, `--no-cache` | Apply patch rules; default output `work/runs/<sha16>/patch/<stem>-patched.jar`. |
+| `decompile <jar>` | `--engine auto\|vineflower\|cfr\|procyon\|jadx`, `--no-scan`, `--no-cache` | Run the engine cascade, normalize, verify each engine, merge per class. |
+| `normalize <jar>` | `--engine auto\|vineflower\|cfr\|procyon\|jadx`, `--dir <src-dir>`, `--no-scan`, `--no-cache` | Normalize a cached engine tree, or `--dir` tree into `work/runs/<sha16>/normalize/src`. |
+| `verify <jar>` | `--dir <src-dir>`, `--no-scan`, `--no-cache` | Compile a source tree (default `work/runs/<sha16>/src`) against the jar. |
+| `run <jar>` | `--engine ...`, `--no-scan`, `--no-cache` | Currently scan + decompile only, returned as one summary object. (It does not call unpack/patch/verify directly even though `STAGE_NAMES` lists `scan, unpack, patch, decompile, normalize, verify, run`.) |
+
+**JSON contract:** exactly one JSON object on stdout per command. Exit `0` means the stage
+returned a payload; exit `1` means it could not run, and stdout carries
+`{"stage": "<command>", "error": "<message>"}` (no traceback on stdout). Cached payloads
+carry `"cached": true`.
+
+**Cache layout:** `work/cache/<first 2 hex>/<sha256>/<stage>/`, with `meta.json` holding
+the key (jar sha + stage name + stage params + size/mtime identity of every tool). A key
+mismatch wipes that stage directory before rerunning. Stage dirs: `fingerprint`, `unpack`,
+`patch`, `decompile-<engine>`, `normalize-<engine>`.
+Per-jar artifacts live under `work/runs/<sha256[:16]>/`: `fingerprint.json`, `unpack.json`,
+`patch.json`, `normalize-<engine>.json`, `decompile.json`, `chosen.json`, `src/` (merged
+tree), `verify.json`.
+
+**Stage versions** (measured from the modules):
+
+| Constant | Value |
 |---|---|
-| `C:\Users\Daniel\Downloads\jarforge` | **MAIN working tree.** All code + full toolset + real cache. Develop here. |
-| `C:\Users\Daniel\Downloads\jarforge-mt` | Clean snapshot made for handoff: driver copy, corpus, 4 engine jars, `docs\` evidence JSONs, long `README.md` (29 KB). Runs standalone. **Do not edit.** |
-| `C:\Users\Daniel\Downloads\jarforge\tools\` (~1.44 GB) | JDK 8/17, Gradle 9.9.4, Maven 3.9.9, Byteman, JaCoCo, Z3, Arthas zips. |
-| `C:\Users\Daniel\Downloads\jarforge\vendor\jars\` | All tool jars (engines + BReversed deps, ASM, Skidfuscator, Threadtear, JBSE, SootUp, Byte Buddy…). |
-| `C:\Users\Daniel\Downloads\jarforge\vendor\src\` (~864 MB) | Unpacked upstream sources (incl. Branchlock releases, Deobfuscator test jars). |
-| `C:\Users\Daniel\Downloads\jarforge\work\` (~227 MB) | `cache\` (hash-keyed stage cache) + `runs\` (per-jar outputs). Regenerable, never commit. |
-| `C:\Users\Daniel\Downloads\jarforge\mt\` | **The driver source.** Python 3.11, stdlib only, driver 0.1.6. |
-| `C:\Users\Daniel\Downloads\jarforge\corpus\` | Synthetic license-check test client + obfuscated variants (see §5). |
-
-`jarforge-mt` does **not** have the full toolset — only the 4 engine jars
-(Vineflower, CFR, Procyon, jadx) + `DiagCompile.class`, relying on installed JDK 21.
-Anything past today's stages needs `jarforge`'s `tools\`/`vendor\`.
+| `decompile.PIPELINE_VERSION` | 2 |
+| `normalize.MAP_VERSION` | `"1"` (`normalize.REVISION = "2"`) |
+| `patch.PATCH_VERSION` | `"1"` |
+| `unpack.UNPACK_VERSION` | `"1"` |
+| `paths.TOOLSET_VERSION` | `"2"` |
+| `paths.DRIVER_VERSION` | `"0.1.6"` |
+| `rules/fingerprint.json` version | 1 |
 
 ---
 
-## 3. Current code (`jarforge\mt\`, driver 0.1.6)
+## 3. Pipeline stages — what each really does
 
-```
-mt\mt.py                  entry point (python mt.py <cmd>)  —  wrapper: mt.cmd at jarforge root
-mt\mtlib\cli.py           argparse front end, JSON emission, cmd_info/scan/decompile/verify/run
-mt\mtlib\paths.py         layout, Tool registry, TOOLSET_VERSION="1", DRIVER_VERSION="0.1.6"
-mt\mtlib\cache.py         hash-keyed stage cache (meta.json key, slot wipe on mismatch)
-mt\mtlib\util.py          subprocess runner, sha256, JSON IO
-mt\mtlib\classfile.py     class-file constant-pool/attribute parser (445 lines)
-mt\mtlib\fingerprint.py   stage 1: archive + bytecode fingerprint vs rules/fingerprint.json
-mt\mtlib\decompile.py     stage 3: parallel engine cascade + per-class merge (344 lines)
-mt\mtlib\verify.py        javac verify via DiagCompile + diagnostic classifier (483 lines)
-mt\rules\fingerprint.json marker rules (zkm 95, qprotect, branchlock 70, …), rules.version = 1
-mt\java\DiagCompile.java/.class  batch javac helper (javax.tools), compiled --release 8
-mt\mt.html                UI mockup ONLY (v0.2.0 / 4.1 MB / --json / normalize+patch rows are aspirational)
-```
+**scan / fingerprint (`fingerprint.py`).** Reads the zip directory and parses every class
+constant pool (no class executed, no network). Emits archive counts, class-version
+histogram/`newest_major`/`newest_jdk`, name-shape metrics, class-structure metrics
+(synthetic classes/methods, `source_file_ratio`, `clinit_ratio`, throwable supers, long and
+encrypted strings), tags (`encrypted-class-entries`, `nested-archive`, `custom-classloader`,
+`loader-named`, `native-methods`, `numeric-rename`, `short-name-rename`,
+`root-package-dump`, synthetic-class/method, string tags), marker evidence against
+`rules/fingerprint.json`, and a verdict `{family, label, confidence, markers}`. Fallback
+families when no rule fires: `encrypted-loader` 0.55, `custom-loader` 0.45, `renamed` 0.35,
+`unmarked` 0.2. 15 marker rules exist (zkm, qprotect, allatori, stringfog, branchlock,
+skidfuscator, bozar, scuti, jnic, radon, dasho, superblaubeere27, alpheratzteam,
+paramorphism, proguard); only plain, Branchlock and Skidfuscator have corpus jars.
 
-Tool registry keys (`paths.resolve_tools`): `java`, `javac`, `vineflower`, `cfr`, `procyon`,
-`jadx`, `krak2`, `breversed`, `javadeobf`, `threadtear`, `jbse`, `asm` (jar-dir), `byteman`,
-`jacoco`, `z3`. Only the 4 engines + java/javac are wired into commands today.
+**unpack (`unpack.py`).** Inspects archive layout and class constant pools: encrypted /
+non-class `.class` entries, nested archives, opaque resources (unknown suffix), high-entropy
+resources (256 KB entropy sample), executable script entries, class loader classes and
+`defineClass` references, native methods, Fabric mixin metadata. Verdict: `encrypted-loader`
+0.88, `nested-loader` 0.82, `custom-loader` 0.8, `nested-archive` 0.68, `script-bearing` 0.55,
+`native-code` 0.5, `fabric-mixin` 0.42, `plain` 0.2. Optional `--extract` copies entries
+out (bounded: 64 MB per insight, 512 MB extraction cap); it does **not** decrypt, decompile
+or execute anything.
 
-**Commands:**
-```
-mt.cmd info
-mt.cmd scan <jar> [--no-cache]
-mt.cmd decompile <jar> [--engine auto|vineflower|cfr|procyon|jadx] [--no-scan] [--no-cache]
-mt.cmd verify <jar> [--dir <src-dir>] [--no-scan] [--no-cache]
-mt.cmd run <jar> [--engine ...] [--no-scan] [--no-cache]
-python mt\mt.py --out work\sample-run.json run corpus\plain\sample.jar   (reference smoke run, 38.75 s)
-```
-Exit 0 = stage returned JSON; 1 = could not run (uncaught → `{"stage","error"}` JSON, still no traceback on stdout).
+**patch (`patch.py`).** JSON rules with two kinds:
+- `method_body` — replaces a method's Code body with hex `replacement` (max 65535 bytes).
+  Fields: `class`, `method`, `descriptor`, `replacement`, optional `pattern` (current body
+  must equal it), `max_stack`/`max_locals` (default preserve originals), `keep_code_attributes`
+  (default false). When false, **all Code sub-attributes are dropped** — including
+  StackMapTable, LineNumberTable, LocalVariableTable — because their offsets describe the old
+  code. No StackMapTable is generated, so branchy replacements fail `-Xverify:all`.
+- `string_constant` — repoints matching `CONSTANT_String` entries at a fresh `CONSTANT_Utf8`
+  holding `to` (max 65535 modified-UTF-8 bytes); other users of the old Utf8 are untouched.
+  Fields: `from`, `to`, optional `class`, optional `entry`, optional `limit`.
 
-**Engines** (`decompile.py`): cascade order vineflower → cfr → procyon → jadx,
-`ThreadPoolExecutor` parallel, one JVM each, `-Xmx2g`, timeouts 900/900/300/900 s.
-Machines: 4 cores / 16 GB RAM — engine JVM quota matters when adding subagent/MCP concurrency.
+Result carries `applied[]` (rule, class, original code hex/limits or original string+CP
+indices, patched values), `skipped[]`, `errors[]`, `applied_count`, `skipped_count`,
+`error_count`, `changed_classes`, `changed_entries`, `patched_jar`, `patched_sha256`, `ok`.
+`ok` currently means "no rule errors" — a run where zero rules matched (`skipped` only) can
+still be `ok: true`. The engine is not signature-aware: patching a signed jar leaves
+`META-INF/*.SF/*.RSA` stale and invalidates the signature.
 
----
+**decompile (`decompile.py`).** Engines run in parallel (one JVM per engine, `-Xmx2g`), each
+over the whole jar into `decompile-<engine>/src`: Vineflower 1.12.0, CFR 0.152, Procyon 0.6.0,
+jadx 1.5.7 (`jadx.cli.JadxCLI --no-res`). Timeouts: vineflower/cfr/jadx 900 s, procyon 300 s.
+Procyon has no class-count cut-off in the current code. Each engine's tree is normalized,
+then verified; the engine record stores rc/timed_out, file counts, normalize summary, verify
+summary and `source_error_files`. Merge walks jar classes in sorted order and picks the first
+engine in cascade order whose normalized file for that class has **no** source errors; a
+class with no clean candidate gets the least-error candidate marked as best effort; inner
+classes whose outer class was chosen are skipped; the rest are `unresolved_classes`. The
+merged tree is verified too. Output: `decompile.json` + `chosen.json` under the run dir.
 
-## 4. Measured state (real numbers — details in `jarforge-mt\README.md` §4)
+**normalize (`normalize.py`).** Deterministic name map built from the sorted set of names in
+the tree: numeric package segment `911` -> `pkg_911`, class `911$0151` -> `C911$0151`,
+keywords prefixed (`Cls_`/`pkg_`), collisions suffixed `_2`...; rewrites package/import/type
+references and moves files to mapped paths. It is token-map based, not scope resolution:
+any token equal to a mapped name is rewritten at every occurrence; string/char literals,
+comments and numeric literals are untouched. Vineflower's `_11$0000/* $VF was: ... */`
+constructor rename is special-cased. Output cached as `normalize-<engine>` with `map.json`.
 
-| Target | Fingerprint | Coverage | Source health | Ops | Overall |
-|---|---|---|---|---|---|
-| NovaClient `6e142fad…` (ZKM, 882 cls, 110.4 MB) | **A** `zkm` 0.95, 5.313 s | **B** 876/882 = 99.32% | **F** (normalize missing; jadx alone 814/820 = 99.27% → B) | **F** (parallel wall on big jar unmeasured; Procyon rc `4294967295` mislabelled) | **F** |
-| `corpus\plain\sample.jar` (7 cls) | N/A (unmarked 0.2, expected) | **A** 5/5 | **A** merged 5/5 clean | **C** 38.75 s measured | **C** |
-| `corpus\branchlock\sample-bl.jar` | **F** `unmarked` 0.2 — rule never fires | not run | not run | not run | **F** |
-
-Key finding: ZKM emits `package 911.911.911;` / `class 911$0157` — legal JVM, illegal Java.
-880/882 Vineflower+CFr files are name-invalid before `javac`; only jadx (rewrites names
-itself) is judgeable today. Hence normalize is job #1.
-
-Section grades (manual, owner rubric — fingerprint / coverage / source-health / operations,
-overall = weakest gate): driver core **B**, fingerprint engine **A**, fingerprint rules **D**,
-normalize **F**, decompile cascade **C**, merge **B**, verify **B**, cache **B**, `run` **B**,
-unpack/deobf **F**, patch **F**, corpus **C**, snapshot-as-everything **D**, UI mockup **D**,
-Rust exe **F**, MCP **F**, autoupdate **F**, tests/grading command **F**. **Project overall: F**
-— the missing stages rule; the working core (scan + cascade + verify on clean jars) is sound.
-
----
-
-## 5. Corpus (`jarforge\corpus\`)
-
-Synthetic license-check client, 5 sources in `corpus\src\sample\`:
-`Main`, `License` (`verify()`: expected = first 8 bytes hex of `SHA-256("bench-salt-2026:"+user)`,
-valid key for `guest` = `053ca87e2c19933a`), `Tier`, `Registry` (lambda/try-finally — the file
-Vineflower miscompiles; CFR rescues it in merge), `Hash`.
-
-- `corpus\plain\sample.jar` — compiled `--release 8 -g`, 9,087 bytes, 7 classes. **A-grade smoke target.**
-- `corpus\branchlock\sample-bl.jar` — Branchlock 4.1.7 obfuscated (14,583 bytes), config in
-  `corpus\configs\branchlock.json`. Runs identically; fingerprint misses it completely.
-- `corpus\skidfuscator\` — **empty.** Skidfuscator corpus run not done yet (jar is on disk:
-  `vendor\jars\skidfuscator-2.0.11.jar`).
-
-Patch target (already mapped, long README §5.2): replace `sample.License.verify()` body
-(bytes 0–36) with `iconst_1`/`ireturn`, Code attr 4 bytes, `max_stack 1`, `max_locals 1`.
+**verify (`verify.py`).** Partitions `*.java` files into compilable and name-invalid.
+Selects the smallest discovered JDK whose version can read `newest_major` (`major - 44`,
+min 8; falls back to installed JDKs), compiles the compilable files with `javac` through
+`java/DiagCompile.class` against the original jar on the classpath (timeout 1800 s in the
+cascade). Classifies diagnostics by compiler key into dependency vs source errors and emits
+per-file counts and `source_clean_ratio` = clean / compilable. It does not compile
+non-Java sources.
 
 ---
 
-## 6. Toolchain on disk (all in `jarforge`, nothing to download for the next stretch)
+## 4. What exists around the pipeline
 
-Engines wired: Vineflower 1.12.0, CFR 0.152, Procyon 0.6.0, jadx 1.5.7.
-Staged, not wired: Krakatau `krak2.exe`, BReversed (`app.jar` 75 KB), JavaDeobfuscator
-1.0-SNAPSHOT (**no `Main-Class`, `Deobfuscator` has no `main()`** — needs a launcher calling
-`me.ANONIMUS.deobf.Deobfuscator.run(String[])`), Threadtear 3.0.1 GUI, JBSE 0.12.0, SootUp 4.0.0,
-ASM 9.10.1, Byteman 4.0.27, JaCoCo 0.8.16, Z3 5.5.0, Arthas, Byte Buddy.
-JDKs: Temurin 21 (default), Temurin 25, `tools\jdk-17.0.21.1+2`, `tools\jdk8u514-b01`.
-Python 3.11 at `C:\Users\Daniel\AppData\Local\Programs\Python\Python311\python.exe`.
-rustc/cargo 1.97.1 installed (Rust port not started).
+**Updater (`updater.py`).** Stdlib-only Ed25519 (RFC 8032) manifest signing/verification,
+manifest `schema: 1` with `version`, optional `released_at`, and `components` keyed by name
+(`url`, `sha256`, `size`, optional `version`). HTTPS-only manifest fetch (1 MB cap), canonical
+JSON body signed into `signature`; every component is SHA-256 and size checked before files
+are staged in a fresh version directory, then `current.json` is swapped atomically and the
+previous pointer kept in `previous.json` for `rollback`. `XTRAX_NO_UPDATE=1/true/yes/on`
+disables updates. CLI: `python -m xtraxlib.updater selftest|verify|stage|rollback`.
+Selftest runs 17 deterministic checks (RFC 8032 vectors, tamper rejection, install/switch,
+digest mismatch keeps current, rollback, env skip).
 
-Pinned hashes (SHA-256, measured):
-```
-1dfcfe97… vineflower-1.12.0.jar        1,633,863
-f686e8f3… cfr-0.152.jar                2,162,315
-821da960… procyon-decompiler.jar       2,004,704
-4dd77270… jadx-1.5.7-all.jar          80,756,197
-8d5bc1f6… skidfuscator-2.0.11.jar     14,857,303
-272c1ba6… branchlock4-4.1.7-all.jar    4,904,138   (vendor\src\branchlock_obf\…\releases\)
-d8d495ed… corpus\plain\sample.jar          9,087
-fed775b9… corpus\branchlock\sample-bl.jar 14,583
-```
+**MCP server (`mcp.py`).** Newline-delimited JSON-RPC 2.0 on stdio, protocol `2024-11-05`.
+Run `python -m xtraxlib.mcp`. 10 tools: `xtrax_info`, `xtrax_scan`, `xtrax_unpack`,
+`xtrax_run`, `xtrax_verify`, `xtrax_job`, `xtrax_classes`, `xtrax_source`,
+`xtrax_engine_errors`, `xtrax_artifacts`. Stages run as background CLI jobs so a call never
+blocks for minutes; jobs with the same `stage:sha256` key coalesce while active; polling
+waits at most 30 s (`wait_seconds`), source slices cap at 400 lines, tool results cap at
+200 000 chars.
 
-Do **not** add: IDA/Ghidra (bytecode path doesn't need them), more decompilers (4 is enough),
-Threadtear GUI until a loader needs its passes.
+**Rust driver (`xtrax/src/`).** Crate `xtrax` 0.2.0, deps `flate2` and `serde_json`, release
+profile size-optimised (`opt-level = "s"`, LTO, strip, panic=abort). Built release binary
+`xtrax/target/release/xtrax.exe` is 329,728 bytes. Implements only `xtrax info` and
+`xtrax scan <jar>` — SHA-256, zip reading, classfile parse and fingerprint; it reads
+`rules/fingerprint.json` from cwd/relative paths. No decompile, unpack, patch or MCP in Rust.
 
----
-
-## 7. Next jobs (in order)
-
-1. **`normalize` stage** — new `mt\mtlib\normalize.py`, own cached stage: deterministic map
-   (package segment `911` → `pkg_911`; class `911$0157` → `C911$0157`; keyword-safe prefix rule),
-   rewrite package/imports/type refs, move files to mapped paths. Wire before `verify`.
-   Re-run verify + merge per engine on NovaClient; source-health becomes judgeable.
-2. **Per-class fallback cascade** — engine 1 whole jar → only failed classes to engine 2 → …
-   (Procyon disabled above 500 classes). Measure parallel wall time on NovaClient.
-3. **Structural fingerprint detectors** — Branchlock (and later qProtect/ZKM flow) without
-   name/string markers: decryptor method shape, exception helpers, attribute patterns.
-4. **Corpus benchmark** — generate Skidfuscator jar from `sample.jar`; `scan`+`run` over
-   plain / Branchlock / Skidfuscator with timing JSON per obfuscator.
-5. **Rename `mt` → `xtrax`** — binary `xtrax.exe`, `xtrax.cmd` shim, module/package names,
-   mockup text. Keep stage JSON field names stable during the rename.
-6. **Rust port** — `cargo` project → `mt.exe`/`xtrax.exe` (~1–3 MB driver alone; engines stay
-   external JVM jars). Preserve stage names, JSON fields, cache layout, exit codes.
-   Full offline bundle = driver + jlink JRE (40–60 MB) + engine jars (82.5 MiB) ≈ 130–150 MB.
-7. **Unpack/deobf stage** — loader detection (custom ClassLoader, encrypted entries), pull-based
-   class dumping, BReversed/JavaDeobfuscator launcher/Threadtear passes, JBSE+SootUp for opaque predicates.
-8. **Patch engine + oracle** — rule format (match class/method/descriptor/pattern → replacement
-   bytes, record originals), Byteman/JaCoCo runtime oracle, map real clients' license checks one at a time.
-
-Known code gaps, explicitly: no `normalize`, no `patch`, no per-class engine filtering;
-NovaClient `chosen` map is provisional (predates name-invalid partition);
-`mt.html` mockup numbers (v0.2.0, 4.1 MB, 1357 s, 6-source/0-dep) are placeholders —
-measured values in long README §4 are authoritative.
+**Dashboard (`progress_server.py`).** `python xtrax\progress_server.py --port 8765 --host
+127.0.0.1 --open`. Serves `progress.html` at `/` and recomputed JSON at `/api/status`
+(polled every 1.5 s). No state of its own: it reads the real cache/run artifacts under
+`work/` and runs selftest probes (pytest, CLI contract probes, MCP probe, updater selftest,
+Rust parity probe, patch probe + JVM oracle) to derive gate grades (tests, driver_core,
+fingerprint_engine, fingerprint_rules, corpus, normalize, decompile_cascade, merge, verify,
+cache, run, unpack_deobf, patch, mcp, autoupdate, rust_exe). Overall grade is the weakest gate.
 
 ---
 
-## 8. Private GitHub repo — yes
+## 5. Tests
 
-**Create a private repo named `xtrax`.** Rationale: authored driver/rules/corpus/docs are the
-asset; tool binaries and target jars are not. Private = rules, patch targets, and evidence stay
-yours, collaborators/subagents can clone, and it becomes the autoupdate release host later.
-(gh is installed and authed on this machine as `345trsagfsafas43`; no `xtrax`/`mt` repo exists yet.
-GitHub file limit is 100 MB — jadx at 80.7 MB would fit but must not be committed anyway, see below.)
+`xtrax/tests/` — 12 files plus `conftest.py`:
 
-**What goes in the repo (commit):**
-`mt\` (driver + rules + `java\DiagCompile.java`), `corpus\src\`, `corpus\configs\`,
-`corpus\plain\sample.jar`, `corpus\branchlock\sample-bl.jar` (small, synthetic — fine),
-`docs\` evidence JSONs, this brief + long README, `mt.cmd`, `.gitignore`, and a
-`scripts\fetch-tools.ps1` (to write) that downloads/pins every tool jar by URL + SHA-256 (§6).
+| File | Covers |
+|---|---|
+| `test_cache.py` | cache key/mismatch/wipe semantics |
+| `test_classfile_fuzz.py` | adversarial/truncated class parser inputs (only ClassFormatError allowed) |
+| `test_cli.py` | CLI JSON contract and flags |
+| `test_decompile.py` | engine command construction / cascade helpers |
+| `test_fingerprint.py` | fingerprint verdicts + rules on corpus jars |
+| `test_mcp.py` | MCP stdio initialize/list/call/job flow |
+| `test_normalize.py` | name map rules and tree rewrite |
+| `test_patch.py` | patch rules, artifacts, odd inputs |
+| `test_rust_scan.py` | Rust scan parity with Python oracle (skipped if binary not built) |
+| `test_unpack.py` | loader/packer detection and extraction |
+| `test_updater.py` | Ed25519 manifest, staging, rollback |
+| `test_verify.py` | diagnostic classification and summary |
 
-**Never commit:** `tools\`, `vendor\` (all jars/src), `work\` (cache+runs), `__pycache__\`,
-target client jars (Corz/NovaClient/grim/…), Branchlock release jars, JDK zips.
-Use GitHub Releases (private repo) for engine/JRE bundles if a fat binary ships; fetch script
-verifies hashes from the §6 pin table.
-
-**`.gitignore` (write before first `git add`, init in `jarforge\`):**
-```
-tools/
-vendor/
-work/
-__pycache__/
-*.pyc
-*.class            (except mt/java/DiagCompile.class if you want it tracked — prefer building it)
-```
-Then: `git init` in `jarforge`, `gh repo create xtrax --private`, add only the commit set above.
-**Never `git add .` blind** in `jarforge` until the ignore file is verified with `git status`.
+Last run on 2026-12-22: `python -m pytest xtrax/tests -q` -> **114 passed in 11.52s**
+(other builders are adding tests concurrently; re-run to get the current count).
 
 ---
 
-## 9. Subagents + future MCP (how the next AI should work)
+## 6. Coverage limits (honest matrix)
 
-**Today (CLI is the interface):** the main agent owns all writes to `work\` cache/artifacts.
-Spawn subagents for read-heavy packets and keep them off shared state:
+| Input class | Status | Why / what is missing |
+|---|---|---|
+| Plain jars | Works | Corpus `corpus/plain/sample.jar` (7 classes) runs scan -> cascade -> normalize -> verify end to end. |
+| 3 known families: plain, Branchlock, Skidfuscator | Fingerprint works on corpus | `sample-bl.jar` -> branchlock 0.88 + `synthetic-classes`; `sample-skid.jar` -> skidfuscator 0.86; `sample.jar` -> unmarked 0.2 (expected). 15 marker rules exist but only these 3 families have corpus jars; see `work/corpus_benchmark.json`. |
+| Unknown / renamed obfuscators | Heuristic only | No rule fire -> `unmarked` 0.2, or heuristic `renamed` 0.35 / `custom-loader` 0.45 / `encrypted-loader` 0.55. No structural decryptor-shape detector. |
+| Packed / encrypted classes | Detected, not recovered | `unpack` flags encrypted entries, nested archives, opaque/high-entropy resources and can extract them; nothing is decrypted, no deobfuscation passes are wired (BReversed/JavaDeobfuscator/Threadtear/JBSE are only in the tool registry). |
+| Signed jars | Not signature-aware | No code reads `META-INF/*.SF/*.RSA`; `patch` rewrites classes without updating digests and therefore invalidates the signature. The patched jar still runs normal class loading. |
+| Kotlin / Scala | Partial | Engines emit Java; `verify` compiles `*.java` with `javac` only; `normalize` rules are Java-identifier specific; Kotlin/Scala metadata is not handled. |
+| JDK 22+ class files | Unproven | `verify.javac_for` picks the smallest installed JDK with `version >= major - 44` (falls back to any installed JDK). Class versions newer than the newest installed JDK have not been tested. |
+| Android (dex/apk/aar) | Unsupported | Only zip/jar archives are read; no dex parser, engines are JVM bytecode only. |
+| Huge jars | Slow / timeout-bound | All engines run in parallel each with `-Xmx2g`; timeouts 900/900/300/900 s, verify 1800 s. A stage that exceeds timeout returns `timed_out: true`. No pre-flight size/class-count guard exists yet (queue item 10). |
 
-1. Main runs `scan` + `run`, waits for the merged tree.
-2. Main partitions classes (by package prefix or class-key ranges; one packet per error file
-   from `source_error_files.json`).
-3. Each subagent gets: jar sha/path, its class packet, read access to `work\runs\<sha16>\src\`
-   slices + per-engine trees (`work\cache\<aa>\<sha>\decompile-<engine>\src\`), and the
-   `verify` JSON. It returns structured findings keyed by class key: cleanest engine,
-   diagnostics, normalize issue vs real decompiler bug. **Subagents write nothing shared.**
-4. Main merges findings, re-runs deterministic stages.
-
-Watch RAM: each engine JVM is `-Xmx2g`; 4 already ≈ 8 GB on this 16 GB box. Cap concurrent
-engine processes (≤2) once jobs are shared — never let subagents launch `java` directly.
-
-**Planned `xtrax mcp`** (stdlib JSON-RPC over stdio in Python now, or in the Rust binary later):
-tools `mt_scan`, `mt_run`, `mt_job` (job_id + wait/poll + progress — decompile takes minutes,
-never block an MCP call), `mt_classes` (paginated, glob), `mt_source` (slice), `mt_grep`,
-`mt_engine_errors`, `mt_verify`, `mt_artifacts`. Rules: return summaries + handles, never the
-whole 876-file tree or 110 MB scan JSON; slot lock files so two subagents asking for the same
-sha+stage coalesce on one engine run. Needs job registry + per-class stage filters first (§7.2).
-
-**Autoupdate (later, design settled):** tiny stable launcher `xtrax.exe` (~0.5 MB) resolves a
-`current` version file → `versions\<ver>\xtrax.exe` + payload (JRE + engine jars). Signed manifest
-(Ed25519, key in launcher) at a fixed HTTPS URL = private GitHub repo Releases; components update
-separately (driver often, engines/JRE rarely), sha256-verified, staged before swap, previous
-version kept for `--rollback`, `XTRAX_NO_UPDATE=1` / `--no-update` to skip. No admin (per-user
-`%LOCALAPPDATA%\Programs\xtrax\`). Code-signing cert optional (kills SmartScreen prompts).
+Additional current gaps, explicitly: `run` executes scan + decompile only (not unpack/patch/
+verify); `patch` `ok` does not distinguish "all rules skipped" from "all applied"; there is
+no StackMapTable synthesis; `xtrax.html` is a mockup, not a description of current code.
+`work/improve-queue.md` tracks the open items.
 
 ---
 
-## 10. Environment + gotchas
+## 7. Corpus and evidence
 
-- Python: `C:\Users\Daniel\AppData\Local\Programs\Python\Python311\python.exe` (3.11). JDK 21 default `javac`.
-- `--out`/`--verbose` before subcommand. NovaClient cache: `work\cache\6e\6e142fad…\decompile-<engine>\result.json`.
-- Branchlock jar has no `Main-Class` — run via `-cp` runner. JavaDeobfuscator needs the launcher in §6.
-- Unpack unknown jars / run downloaded tool chains in a **VM** (tool folders from `Cracking_Tool_s` / `RE ToolKit` include a sample injector/driver loader).
-- Blocked upstream (don't chase): `MinecraftDecompiler` 401, `GraxCode/Jawa` 404, `kraftwerk` no releases; IDA Pro absent and unneeded.
-- `jarforge-mt\docs\` holds the evidence payloads (`novaclient-*.json`, `sample-plain-run.json`, `jarforge-manifest.json`, `mockup.png`).
+`corpus/src/sample/` — 5 source files of the synthetic license-check client (`Main`,
+`License`, `Tier`, `Registry`, `Hash`).
+- `corpus/plain/sample.jar` — 9,087 bytes, 7 classes, Java 8.
+- `corpus/branchlock/sample-bl.jar` — 14,583 bytes, Branchlock 4.1.7 (`configs/branchlock.json`).
+- `corpus/skidfuscator/sample-skid.jar` — 43,486 bytes, Skidfuscator 2.0.11.
+- `corpus/configs/patch-plain.json` — patch rules mapping `sample.License.verify()`
+  (body length 37 -> replacement `04ac`, i.e. `iconst_1`/`ireturn`).
+Evidence payloads in `docs/` (`novaclient-*.json`, `sample-plain-run.json`,
+`jarforge-manifest.json`, `mockup.png`) and `work/corpus_benchmark.json`.
 
-## 11. Ready-to-paste starter prompt for the new chat
+---
 
-> Work in `C:\Users\Daniel\Downloads\jarforge`. Read `C:\Users\Daniel\Downloads\XTRAX.md`
-> and `C:\Users\Daniel\Downloads\jarforge-mt\README.md` first. Next job: implement the
-> `normalize` stage (`mt\mtlib\normalize.py`, cached, rewrites illegal JVM identifiers to
-> legal Java names), wire it before `verify`, then re-run verify + merge per engine on
-> NovaClient and the corpus. Use subagents for the per-engine evidence packets (§9);
-> only you write to `work\`. Keep the JSON-per-stage contract and existing code style.
-> Do not start the Rust port, patch engine, or MCP server until normalize and the
-> per-class fallback are done. Repo: private GitHub `xtrax` per §8 — set up `.gitignore`
-> and the commit set, never commit `tools\`/`vendor\`/`work\`.
+## 8. Environment and gotchas
+
+- Python 3.11 at `C:\Users\Daniel\AppData\Local\Programs\Python\Python311\python.exe`; stdlib
+  only at runtime. `pyproject.toml` declares ruff config (`E/F/I/UP/B`, line-length 100,
+  py311; `UP045` ignored, per-file ignores for files owned by parallel builders).
+- Engines are looked up in `vendor/jars/`: `vineflower-1.12.0.jar`, `cfr-0.152.jar`,
+  `procyon-decompiler.jar`, `jadx-1.5.7-all.jar`. Other registered-but-unwired tools:
+  `krak2`, `breversed`, `javadeobf`, `threadtear`, `jbse`, `asm`, `byteman`, `jacoco`, `z3`.
+- `--out` / `--verbose` go before the subcommand.
+- `xtrax/target/`, `tools/`, `vendor/`, `work/` are gitignored; never commit them.
+- Cache entries include tool sizes/mtimes plus `DiagCompile.class` size/mtime, so rebuilding
+  the helper or changing an engine jar invalidates affected slots.
+- Unpack/analyze never executes jar content; extraction is bounded and written only under
+  the run directory.

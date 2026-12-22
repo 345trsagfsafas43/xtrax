@@ -23,17 +23,17 @@ def _message(proc: subprocess.Popen[str], payload: dict) -> dict:
 
 
 def test_stdio_initialize_list_info(tmp_path: Path) -> None:
-    registry = mcp.JobRegistry(tmp_path / "mcp", runner=lambda argv: {"ok": True})
+    run_dir = tmp_path / "run"
     proc = subprocess.Popen(
         [
             sys.executable,
             "-X",
             "utf8",
             "-c",
-            "import sys; sys.path.insert(0, %r); from xtraxlib import mcp; "
-            "from pathlib import Path; from xtraxlib.mcp import main; "
-            "raise SystemExit(mcp.MCPServer(mcp.JobRegistry(Path(%r))).serve())"
-            % (str(paths.XTRAX_DIR), str(tmp_path / "run")),
+            f"import sys; sys.path.insert(0, {str(paths.XTRAX_DIR)!r}); "
+            f"from xtraxlib import mcp; from pathlib import Path; "
+            f"from xtraxlib.mcp import main; "
+            f"raise SystemExit(mcp.MCPServer(mcp.JobRegistry(Path({str(run_dir)!r}))).serve())",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -96,17 +96,10 @@ def test_stdio_initialize_list_info(tmp_path: Path) -> None:
 
 
 def test_server_handles_framing_errors() -> None:
-    server = mcp.MCPServer(
-        mcp.JobRegistry(Path(".") / "work" / "mcp-test", runner=lambda a: {})
-    )
+    server = mcp.MCPServer(mcp.JobRegistry(Path(".") / "work" / "mcp-test", runner=lambda a: {}))
     assert server.handle("not-a-dict")["error"]["code"] == -32600
-    assert (
-        server.handle({"jsonrpc": "2.0", "id": 1, "method": "nope"})["error"]["code"]
-        == -32601
-    )
-    assert (
-        server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
-    )
+    assert server.handle({"jsonrpc": "2.0", "id": 1, "method": "nope"})["error"]["code"] == -32601
+    assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
 
 def _sample_jar() -> Path:
@@ -158,9 +151,7 @@ def test_real_scan_job_via_server(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert payload["job_id"].startswith("job_")
     if payload["status"] != "done":
-        polled = mcp.tool_job(
-            registry, {"job_id": payload["job_id"], "wait_seconds": 20}
-        )
+        polled = mcp.tool_job(registry, {"job_id": payload["job_id"], "wait_seconds": 20})
         assert polled["status"] == "done"
     else:
         polled = payload
@@ -174,18 +165,14 @@ def test_classes_source_and_errors_tools(tmp_path: Path) -> None:
     assert classes["ok"] and classes["total"] == 7
     assert classes["count"] == 3 and classes["has_more"] is True
 
-    paged = mcp.tool_classes(
-        {"jar": str(jar), "offset": classes["next_offset"], "limit": 10}
-    )
+    paged = mcp.tool_classes({"jar": str(jar), "offset": classes["next_offset"], "limit": 10})
     assert paged["count"] == 4 and paged["has_more"] is False
 
     src_root = paths.jar_work_dir(sha256_file(jar)) / "src"
     were_there = src_root.exists()
     sample = src_root / "sample" / "Main.java"
     sample.parent.mkdir(parents=True, exist_ok=True)
-    sample.write_text(
-        "\n".join(f"line {i}" for i in range(1, 21)) + "\n", encoding="utf-8"
-    )
+    sample.write_text("\n".join(f"line {i}" for i in range(1, 21)) + "\n", encoding="utf-8")
     try:
         source = mcp.tool_source(
             {"jar": str(jar), "class": "sample/Main", "start_line": 5, "end_line": 8}
@@ -194,9 +181,7 @@ def test_classes_source_and_errors_tools(tmp_path: Path) -> None:
         assert source["lines"] == ["line 5", "line 6", "line 7", "line 8"]
         assert source["has_more"] is True
         assert mcp.tool_source({"jar": str(jar), "class": "../escape"})["ok"] is False
-        assert (
-            mcp.tool_source({"jar": str(jar), "class": "sample/NoSuch"})["ok"] is False
-        )
+        assert mcp.tool_source({"jar": str(jar), "class": "sample/NoSuch"})["ok"] is False
     finally:
         if not were_there:
             sample.unlink(missing_ok=True)

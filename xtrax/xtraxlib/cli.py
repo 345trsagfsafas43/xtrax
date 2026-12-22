@@ -9,19 +9,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import decompile as decompile_stage
-from . import fingerprint as fingerprint_stage
-from . import normalize as normalize_stage
-from . import paths, unpack as unpack_stage, verify as verify_stage
+from . import (
+    decompile as decompile_stage,
+    fingerprint as fingerprint_stage,
+    normalize as normalize_stage,
+    patch as patch_stage,
+    paths,
+    unpack as unpack_stage,
+    verify as verify_stage,
+)
 from .cache import StageCache
 from .util import read_json, sha256_file, write_json
 
-STAGE_NAMES = ("scan", "unpack", "decompile", "normalize", "verify", "run")
+STAGE_NAMES = ("scan", "unpack", "patch", "decompile", "normalize", "verify", "run")
 
 
 def _emit(payload: dict[str, Any], out: Optional[Path] = None) -> None:
@@ -117,10 +123,7 @@ def cmd_unpack(args: argparse.Namespace) -> dict[str, Any]:
     slot = cache.open("unpack", key)
     if slot.hit:
         cached = read_json(slot.directory / "result.json", default=None)
-        if (
-            isinstance(cached, dict)
-            and cached.get("unpack_version") == unpack_stage.UNPACK_VERSION
-        ):
+        if isinstance(cached, dict) and cached.get("unpack_version") == unpack_stage.UNPACK_VERSION:
             cached["cached"] = True
             write_json(work / "unpack.json", cached)
             return cached
@@ -140,6 +143,72 @@ def cmd_unpack(args: argparse.Namespace) -> dict[str, Any]:
         write_json(slot.directory / "result.json", result)
         cache.commit(slot)
     write_json(work / "unpack.json", result)
+    return result
+
+
+def cmd_patch(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    rules_path = Path(args.rules).expanduser().resolve()
+    if not rules_path.is_file():
+        raise SystemExit(f"xtrax: rules file not found: {rules_path}")
+    tools = paths.resolve_tools()
+    tool_ids = paths.tool_versions(tools)
+    cache = StageCache(sha, enabled=not args.no_cache)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    if args.output:
+        output_path = Path(args.output).expanduser().resolve()
+    else:
+        output_path = work / "patch" / f"{jar.stem}-patched.jar"
+    rules_sha = sha256_file(rules_path)
+    params = {
+        "patch_version": patch_stage.PATCH_VERSION,
+        "rules_sha256": rules_sha,
+    }
+    key = cache.key("patch", params, tool_ids)
+    slot = cache.open("patch", key)
+    if slot.hit:
+        cached = read_json(slot.directory / "result.json", default=None)
+        if (
+            isinstance(cached, dict)
+            and cached.get("stage") == "patch"
+            and cached.get("patch_version") == patch_stage.PATCH_VERSION
+        ):
+            artifact = slot.directory / "patched.jar"
+            if not cached.get("changed_classes") or artifact.is_file():
+                cached = dict(cached)
+                cached["cached"] = True
+                cached["jar"] = str(jar)
+                if isinstance(cached.get("rules"), dict):
+                    cached["rules"] = {**cached["rules"], "path": str(rules_path)}
+                if cached.get("changed_classes"):
+                    output_path.parent.mkdir(parents=True, exist_ok=True)
+                    if artifact.resolve() != output_path.resolve():
+                        shutil.copyfile(artifact, output_path)
+                    cached["patched_jar"] = str(output_path)
+                    cached["patched_sha256"] = sha256_file(output_path)
+                else:
+                    cached["patched_jar"] = None
+                    cached["patched_sha256"] = None
+                write_json(work / "patch.json", cached)
+                return cached
+
+    _verbose(args, f"patching {jar.name} ({sha[:12]}) with {rules_path.name}")
+    result = patch_stage.patch_jar(jar, rules_path, output_path)
+    result["cached"] = False
+    if not args.no_cache:
+        cache.begin(slot)
+        write_json(slot.directory / "result.json", result)
+        if result.get("patched_jar"):
+            shutil.copyfile(result["patched_jar"], slot.directory / "patched.jar")
+        cache.commit(
+            slot,
+            {
+                "patch_version": patch_stage.PATCH_VERSION,
+                "rules_sha256": rules_sha,
+            },
+        )
+    write_json(work / "patch.json", result)
     return result
 
 
@@ -223,7 +292,6 @@ def cmd_normalize(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     jar, sha = _prepare(args.jar)
-    tools = paths.resolve_tools()
     major = _major_of(args, jar, sha)
     work = paths.jar_work_dir(sha)
     if args.dir:
@@ -244,9 +312,21 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     scan = cmd_scan(args)
     args.no_scan = False
+    if not hasattr(args, "extract"):
+        args.extract = False
+    unpack = cmd_unpack(args)
+    stages = ["scan", "unpack"]
+    patch: Optional[dict[str, Any]] = None
+    if getattr(args, "rules", None):
+        if not hasattr(args, "output"):
+            args.output = None
+        patch = cmd_patch(args)
+        stages.append("patch")
     decomp = cmd_decompile(args)
-    return {
+    stages.append("decompile")
+    payload: dict[str, Any] = {
         "stage": "run",
+        "stages": stages,
         "jar": scan.get("jar"),
         "sha256": scan.get("sha256"),
         "fingerprint": {
@@ -257,6 +337,18 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
             "tags": [t["id"] for t in scan.get("tags", [])],
             "classes": scan.get("archive", {}).get("classes"),
             "newest_jdk": scan.get("class_version", {}).get("newest_jdk"),
+        },
+        "unpack": {
+            "stage": unpack.get("stage"),
+            "unpack_version": unpack.get("unpack_version"),
+            "cached": unpack.get("cached"),
+            "seconds": unpack.get("seconds"),
+            "archive": unpack.get("archive"),
+            "loaders": unpack.get("loaders"),
+            "suspicious": unpack.get("suspicious"),
+            "mixin": unpack.get("mixin"),
+            "tags": unpack.get("tags"),
+            "extracted": unpack.get("extracted"),
         },
         "decompile": {
             "pipeline": decomp.get("pipeline"),
@@ -287,18 +379,30 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
         },
         "seconds": round(time.monotonic() - started, 3),
     }
+    if patch is not None:
+        payload["patch"] = {
+            "stage": patch.get("stage"),
+            "ok": patch.get("ok"),
+            "rules": patch.get("rules"),
+            "applied_count": patch.get("applied_count"),
+            "skipped_count": patch.get("skipped_count"),
+            "error_count": patch.get("error_count"),
+            "changed_classes": patch.get("changed_classes"),
+            "changed_entries": patch.get("changed_entries"),
+            "patched_jar": patch.get("patched_jar"),
+            "patched_sha256": patch.get("patched_sha256"),
+            "cached": patch.get("cached"),
+            "seconds": patch.get("seconds"),
+        }
+    return payload
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="xtrax", description="Multitool driver for obfuscated jar recovery."
     )
-    parser.add_argument(
-        "--verbose", action="store_true", help="progress lines on stderr"
-    )
-    parser.add_argument(
-        "--out", type=Path, default=None, help="write the JSON result to a file"
-    )
+    parser.add_argument("--verbose", action="store_true", help="progress lines on stderr")
+    parser.add_argument("--out", type=Path, default=None, help="write the JSON result to a file")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
@@ -316,9 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_scan)
     p_scan.set_defaults(func=cmd_scan)
 
-    p_unp = sub.add_parser(
-        "unpack", help="detect loaders/packers and inspect archive layout"
-    )
+    p_unp = sub.add_parser("unpack", help="detect loaders/packers and inspect archive layout")
     p_unp.add_argument("jar")
     p_unp.add_argument(
         "--extract",
@@ -329,13 +431,21 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_unp)
     p_unp.set_defaults(func=cmd_unpack)
 
-    p_dec = sub.add_parser(
-        "decompile", help="run the decompile cascade and verify the merge"
+    p_patch = sub.add_parser("patch", help="apply declarative bytecode rules to a jar")
+    p_patch.add_argument("jar")
+    p_patch.add_argument("--rules", required=True, help="path to patch rules JSON")
+    p_patch.add_argument(
+        "--output",
+        "-o",
+        default=None,
+        help="patched jar path (default: work/runs/<sha16>/patch/<stem>-patched.jar)",
     )
+    add_common(p_patch)
+    p_patch.set_defaults(func=cmd_patch)
+
+    p_dec = sub.add_parser("decompile", help="run the decompile cascade and verify the merge")
     p_dec.add_argument("jar")
-    p_dec.add_argument(
-        "--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES
-    )
+    p_dec.add_argument("--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES)
     p_dec.add_argument(
         "--no-scan",
         action="store_true",
@@ -344,13 +454,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_dec)
     p_dec.set_defaults(func=cmd_decompile)
 
-    p_norm = sub.add_parser(
-        "normalize", help="rewrite illegal JVM names in a decompiled tree"
-    )
+    p_norm = sub.add_parser("normalize", help="rewrite illegal JVM names in a decompiled tree")
     p_norm.add_argument("jar")
-    p_norm.add_argument(
-        "--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES
-    )
+    p_norm.add_argument("--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES)
     p_norm.add_argument(
         "--dir",
         default=None,
@@ -362,17 +468,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ver = sub.add_parser("verify", help="compile a source tree against the jar")
     p_ver.add_argument("jar")
-    p_ver.add_argument(
-        "--dir", default=None, help="source directory (default: work merged src)"
-    )
+    p_ver.add_argument("--dir", default=None, help="source directory (default: work merged src)")
     p_ver.add_argument("--no-scan", action="store_true")
     add_common(p_ver)
     p_ver.set_defaults(func=cmd_verify)
 
-    p_run = sub.add_parser("run", help="scan, decompile cascade, verify")
+    p_run = sub.add_parser("run", help="scan, unpack, optional patch, decompile cascade")
     p_run.add_argument("jar")
+    p_run.add_argument("--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES)
     p_run.add_argument(
-        "--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES
+        "--rules",
+        default=None,
+        help="patch rules JSON; when set, patch runs before decompile and writes the patched jar",
     )
     p_run.add_argument("--no-scan", action="store_true")
     add_common(p_run)

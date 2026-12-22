@@ -12,6 +12,12 @@ from __future__ import annotations
 import os
 import re
 import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from . import paths
+from .util import ensure_dir, relpath, reset_dir, run
 
 JAVA_KEYWORDS = frozenset(
     """abstract assert boolean break byte case catch char class const continue
@@ -22,15 +28,10 @@ JAVA_KEYWORDS = frozenset(
 )
 
 IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Optional
-
-from . import paths
-from .util import ensure_dir, relpath, reset_dir, run
 
 DIAGNOSTIC_RE = re.compile(
-    r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): (?P<key>compiler\.(?:err|warn|note)\.[\w.$]+)(?::\s?(?P<msg>.*))?$"
+    r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): "
+    r"(?P<key>compiler\.(?:err|warn|note)\.[\w.$]+)(?::\s?(?P<msg>.*))?$"
 )
 
 DEPENDENCY_KEYS = (
@@ -144,7 +145,7 @@ def javac_for(major: Optional[int]) -> Optional[Path]:
             exe = home / "bin" / ("javac.exe" if os.name == "nt" else "javac")
             if exe.is_file():
                 return exe
-    for version, home in reversed(candidates):
+    for _version, home in reversed(candidates):
         exe = home / "bin" / ("javac.exe" if os.name == "nt" else "javac")
         if exe.is_file():
             return exe
@@ -181,9 +182,7 @@ def invalid_name_reason(path: Path, src_dir: Path) -> Optional[str]:
     return None
 
 
-def partition_sources(
-    src_dir: Path, files: list[Path]
-) -> tuple[list[Path], list[dict[str, str]]]:
+def partition_sources(src_dir: Path, files: list[Path]) -> tuple[list[Path], list[dict[str, str]]]:
     compilable: list[Path] = []
     invalid: list[dict[str, str]] = []
     for path in files:
@@ -191,9 +190,7 @@ def partition_sources(
         if reason is None:
             compilable.append(path)
         else:
-            invalid.append(
-                {"file": path.relative_to(src_dir).as_posix(), "reason": reason}
-            )
+            invalid.append({"file": path.relative_to(src_dir).as_posix(), "reason": reason})
     return compilable, invalid
 
 
@@ -427,26 +424,20 @@ def compile_tree(
             "rc": proc.rc,
             "timed_out": proc.timed_out,
             "errors": sum(
-                count
-                for key, count in by_key.items()
-                if key.startswith("compiler.err.")
+                count for key, count in by_key.items() if key.startswith("compiler.err.")
             ),
             "warnings": sum(
-                count
-                for key, count in by_key.items()
-                if key.startswith("compiler.warn.")
+                count for key, count in by_key.items() if key.startswith("compiler.warn.")
             ),
             "source_errors": sum(
                 count
                 for key, count in by_key.items()
-                if key.startswith("compiler.err.")
-                and not any(t in key for t in DEPENDENCY_KEYS)
+                if key.startswith("compiler.err.") and not any(t in key for t in DEPENDENCY_KEYS)
             ),
             "dependency_errors": sum(
                 count
                 for key, count in by_key.items()
-                if key.startswith("compiler.err.")
-                and any(t in key for t in DEPENDENCY_KEYS)
+                if key.startswith("compiler.err.") and any(t in key for t in DEPENDENCY_KEYS)
             ),
             "error_files": relset(error_files),
             "source_error_files": relset(source_files),
@@ -491,6 +482,5 @@ def summarize(verify: dict[str, Any]) -> dict[str, Any]:
         "source_clean_ratio": ratio,
         "dependency_error_files": len(verify.get("dependency_error_files", [])),
         "classes_emitted": verify.get("classes_emitted", 0),
-        "compiler": verify.get("compiler"),
         "helper": bool(verify.get("helper")),
     }

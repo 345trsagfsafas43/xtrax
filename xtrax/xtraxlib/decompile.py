@@ -24,10 +24,8 @@ from .cache import StageCache
 from .util import (
     ensure_dir,
     read_json,
-    relpath,
     reset_dir,
     run,
-    sha256_json,
     write_json,
 )
 

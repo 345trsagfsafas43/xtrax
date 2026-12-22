@@ -30,7 +30,14 @@ from urllib.parse import parse_qs, urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from xtraxlib import decompile, normalize, paths, progress, unpack as unpack_stage  # noqa: E402
+from xtraxlib import (  # noqa: E402
+    decompile,
+    normalize,
+    patch as patch_stage,
+    paths,
+    progress,
+    unpack as unpack_stage,
+)
 from xtraxlib.cache import StageCache  # noqa: E402
 from xtraxlib.util import sha256_file  # noqa: E402
 
@@ -51,9 +58,11 @@ _SELFTEST_CACHE: dict[str, Any] = {
     "mcp_tests": None,
     "updater_tests": None,
     "rust_tests": None,
+    "patch_tests": None,
     "mcp_probe": None,
     "updater_probe": None,
     "rust_probe": None,
+    "patch_probe": None,
     "driver": None,
 }
 _PYTEST_PYTHON: Optional[str] = None
@@ -85,7 +94,7 @@ GATES = [
 
 def _read(path: Path, default: Any = None) -> Any:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return default
@@ -113,6 +122,7 @@ def _tree_signature() -> str:
         HERE / "rules",
         HERE / "Cargo.toml",
         HERE / "src",
+        ROOT / "corpus" / "configs" / "patch-plain.json",
     ]
     for base in roots:
         if base.is_file():
@@ -121,9 +131,7 @@ def _tree_signature() -> str:
             files = sorted(
                 p
                 for p in base.rglob("*")
-                if p.is_file()
-                and "__pycache__" not in p.parts
-                and ".pytest_cache" not in p.parts
+                if p.is_file() and "__pycache__" not in p.parts and ".pytest_cache" not in p.parts
             )
         else:
             continue
@@ -132,7 +140,10 @@ def _tree_signature() -> str:
                 st = path.stat()
             except OSError:
                 continue
-            rel = path.relative_to(HERE).as_posix()
+            try:
+                rel = path.relative_to(HERE).as_posix()
+            except ValueError:
+                rel = path.relative_to(ROOT).as_posix()
             parts.append(f"{rel}:{st.st_size}:{st.st_mtime_ns}")
     for profile in ("release", "debug"):
         for name in ("xtrax.exe", "xtrax"):
@@ -157,15 +168,7 @@ def _python_for_tests() -> str:
     candidates: list[str] = [
         os.environ.get("XTRAX_PYTHON", ""),
         sys.executable,
-        str(
-            Path.home()
-            / "AppData"
-            / "Local"
-            / "Programs"
-            / "Python"
-            / "Python311"
-            / "python.exe"
-        ),
+        str(Path.home() / "AppData" / "Local" / "Programs" / "Python" / "Python311" / "python.exe"),
         shutil.which("python") or "",
         shutil.which("python3") or "",
     ]
@@ -367,9 +370,7 @@ def _mcp_probe() -> dict[str, Any]:
         init = responses.get(1) or {}
         init_result = init.get("result") if isinstance(init.get("result"), dict) else {}
         tools_doc = responses.get(2) or {}
-        tools_result = (
-            tools_doc.get("result") if isinstance(tools_doc.get("result"), dict) else {}
-        )
+        tools_result = tools_doc.get("result") if isinstance(tools_doc.get("result"), dict) else {}
         tools = [
             t.get("name")
             for t in tools_result.get("tools", [])
@@ -412,9 +413,8 @@ def _mcp_probe() -> dict[str, Any]:
 def _updater_probe() -> dict[str, Any]:
     started = time.monotonic()
     code = (
-        "import json, sys; sys.path.insert(0, %r); "
+        f"import json, sys; sys.path.insert(0, {str(HERE)!r}); "
         "from xtraxlib import updater; print(json.dumps(updater.selftest()))"
-        % str(HERE)
     )
     try:
         proc = subprocess.run(
@@ -496,8 +496,7 @@ def _rust_probe() -> dict[str, Any]:
                 {
                     "name": name,
                     "ok": proc.returncode == 0 and doc.get("stage") == "fingerprint",
-                    "sha_match": proc.returncode == 0
-                    and doc.get("sha256") == sha256_file(jar),
+                    "sha_match": proc.returncode == 0 and doc.get("sha256") == sha256_file(jar),
                     "family": verdict.get("family"),
                     "family_match": verdict.get("family") == expected_family,
                     "classes": (doc.get("archive") or {}).get("classes"),
@@ -506,18 +505,158 @@ def _rust_probe() -> dict[str, Any]:
                 }
             )
         except Exception as exc:  # noqa: BLE001
-            scans.append(
-                {"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            )
+            scans.append({"name": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
     probe["scans"] = scans
-    probe["ok"] = (
-        bool(probe.get("info_ok")) and bool(scans) and all(s.get("ok") for s in scans)
-    )
+    probe["ok"] = bool(probe.get("info_ok")) and bool(scans) and all(s.get("ok") for s in scans)
     probe["parity_ok"] = probe["ok"] and all(
         s.get("sha_match") and s.get("family_match") for s in scans
     )
     probe["seconds"] = round(time.monotonic() - started, 2)
     return probe
+
+
+def _patch_probe() -> dict[str, Any]:
+    """Run the real patch engine on the sample jar, then execute both jars."""
+    started = time.monotonic()
+    jar = ROOT / "corpus" / "plain" / "sample.jar"
+    rules = ROOT / "corpus" / "configs" / "patch-plain.json"
+    if not jar.is_file() or not rules.is_file():
+        return {
+            "ok": False,
+            "present": False,
+            "error": "sample jar or oracle rules missing",
+        }
+    out = ROOT / "work" / "patch_probe" / "sample-patched.jar"
+    script = r"""
+import json, shutil, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from xtraxlib import patch as p
+jar, rules, out = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+out.parent.mkdir(parents=True, exist_ok=True)
+if out.exists():
+    out.unlink()
+res = p.patch_jar(jar, rules, out)
+java = shutil.which("java")
+def run(target):
+    if not java or not target.is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [java, "-Xverify:all", "-jar", str(target), "guest", "bad"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=60,
+        )
+    except Exception as exc:
+        return {"rc": -1, "error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "rc": proc.returncode,
+        "licensed": "status=ok" in proc.stdout,
+        "unlicensed": "status=unlicensed" in proc.stdout,
+        "tier_pro": "tier=pro level=2" in proc.stdout,
+        "stderr": proc.stderr[-300:],
+    }
+applied = res.get("applied") or []
+first = applied[0] if applied and isinstance(applied[0], dict) else {}
+orig = first.get("original") if isinstance(first.get("original"), dict) else {}
+patched = first.get("patched") if isinstance(first.get("patched"), dict) else {}
+artifact_ok = bool(
+    res.get("changed_classes")
+    and out.is_file()
+    and p.sha256_file(out) == res.get("patched_sha256")
+)
+print(json.dumps({
+    "ok": False,
+    "present": True,
+    "patch_version": res.get("patch_version"),
+    "rules_name": (res.get("rules") or {}).get("name"),
+    "rules_sha256": (res.get("rules") or {}).get("sha256"),
+    "jar_sha256": res.get("sha256"),
+    "applied": res.get("applied_count"),
+    "skipped": res.get("skipped_count"),
+    "errors": res.get("error_count"),
+    "changed_classes": res.get("changed_classes"),
+    "changed_entries": res.get("changed_entries"),
+    "target": {
+        "rule": first.get("rule"),
+        "kind": first.get("kind"),
+        "class": first.get("class"),
+        "method": first.get("method"),
+        "descriptor": first.get("descriptor"),
+        "orig_hex": orig.get("code_hex"),
+        "orig_len": orig.get("code_len"),
+        "patched_hex": patched.get("code_hex"),
+        "version_ok": res.get("patch_version") == p.PATCH_VERSION,
+    },
+    "patched_sha256": res.get("patched_sha256"),
+    "artifact_ok": artifact_ok,
+    "original_run": run(jar),
+    "patched_run": run(out),
+}))
+"""
+    try:
+        proc = subprocess.run(
+            [
+                _python_for_tests(),
+                "-X",
+                "utf8",
+                "-c",
+                script,
+                str(HERE),
+                str(jar),
+                str(rules),
+                str(out),
+            ],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        payload = json.loads(proc.stdout)
+        if not isinstance(payload, dict):
+            raise ValueError("probe output is not a JSON object")
+        target = payload.get("target") or {}
+        orig_run = payload.get("original_run") or {}
+        pat_run = payload.get("patched_run") or {}
+        engine_ok = (
+            bool(payload.get("present"))
+            and payload.get("errors") == 0
+            and payload.get("applied") == 1
+            and payload.get("changed_classes") == 1
+            and payload.get("changed_entries") == ["sample/License.class"]
+            and bool(target.get("version_ok"))
+            and target.get("class") == "sample/License"
+            and target.get("method") == "verify"
+            and target.get("descriptor") == "()Z"
+            and target.get("orig_len") == 37
+            and target.get("patched_hex") == "04ac"
+            and bool(payload.get("artifact_ok"))
+        )
+        jvm_ok = bool(
+            orig_run.get("rc") == 0
+            and orig_run.get("unlicensed")
+            and not orig_run.get("licensed")
+            and pat_run.get("rc") == 0
+            and pat_run.get("licensed")
+            and not pat_run.get("unlicensed")
+            and pat_run.get("tier_pro")
+        )
+        payload["engine_ok"] = engine_ok
+        payload["jvm_ok"] = jvm_ok
+        payload["ok"] = engine_ok
+        payload["oracle_ok"] = engine_ok and jvm_ok
+        payload["seconds"] = round(time.monotonic() - started, 2)
+        return payload
+    except Exception as exc:  # noqa: BLE001 - a failed probe is evidence
+        return {
+            "ok": False,
+            "present": True,
+            "oracle_ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "seconds": round(time.monotonic() - started, 2),
+        }
 
 
 def _selftest_refresh(key: str) -> None:
@@ -529,10 +668,12 @@ def _selftest_refresh(key: str) -> None:
         mcp_tests = _run_pytest(["xtrax/tests/test_mcp.py"])
         updater_tests = _run_pytest(["xtrax/tests/test_updater.py"])
         rust_tests = _run_pytest(["xtrax/tests/test_rust_scan.py"])
+        patch_tests = _run_pytest(["xtrax/tests/test_patch.py"])
         driver = _driver_probe()
         mcp_probe = _mcp_probe()
         updater_probe = _updater_probe()
         rust_probe = _rust_probe()
+        patch_probe = _patch_probe()
         with _SELFTEST_LOCK:
             _SELFTEST_CACHE.update(
                 key=key,
@@ -542,9 +683,11 @@ def _selftest_refresh(key: str) -> None:
                 mcp_tests=mcp_tests,
                 updater_tests=updater_tests,
                 rust_tests=rust_tests,
+                patch_tests=patch_tests,
                 mcp_probe=mcp_probe,
                 updater_probe=updater_probe,
                 rust_probe=rust_probe,
+                patch_probe=patch_probe,
                 driver=driver,
             )
     finally:
@@ -575,17 +718,17 @@ def _selftest_state() -> dict[str, Any]:
             "mcp_tests": _SELFTEST_CACHE.get("mcp_tests") or {},
             "updater_tests": _SELFTEST_CACHE.get("updater_tests") or {},
             "rust_tests": _SELFTEST_CACHE.get("rust_tests") or {},
+            "patch_tests": _SELFTEST_CACHE.get("patch_tests") or {},
             "mcp_probe": _SELFTEST_CACHE.get("mcp_probe") or {},
             "updater_probe": _SELFTEST_CACHE.get("updater_probe") or {},
             "rust_probe": _SELFTEST_CACHE.get("rust_probe") or {},
+            "patch_probe": _SELFTEST_CACHE.get("patch_probe") or {},
             "driver": _SELFTEST_CACHE.get("driver") or {},
             "pending": _SELFTEST_CACHE.get("key") != key,
         }
 
 
-def _grade_ratio(
-    ratio: Optional[float], invalid: int = 0, unresolved: int = 0
-) -> tuple[str, int]:
+def _grade_ratio(ratio: Optional[float], invalid: int = 0, unresolved: int = 0) -> tuple[str, int]:
     if ratio is None:
         return "F", 10
     score = max(0, min(100, round(float(ratio) * 100, 1)))
@@ -674,9 +817,7 @@ def _stage_record(slot: Path) -> dict[str, Any]:
         }
     return {
         "stage": slot.name,
-        "state": "done"
-        if result
-        else ("running" if _age(slot) < ACTIVE_WINDOW else "partial"),
+        "state": "done" if result else ("running" if _age(slot) < ACTIVE_WINDOW else "partial"),
         "age": round(_age(slot), 1),
         "mtime": _mtime(slot),
         "has_meta": bool(meta),
@@ -700,9 +841,7 @@ def _events_from_stages(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             parts.append(f"{summary['tokens_rewritten']} tokens")
         if isinstance(seconds, (int, float)):
             parts.append(f"{seconds:.1f}s")
-        verify = (
-            summary.get("verify") if isinstance(summary.get("verify"), dict) else {}
-        )
+        verify = summary.get("verify") if isinstance(summary.get("verify"), dict) else {}
         if verify.get("clean_files") is not None:
             parts.append(f"{verify.get('clean_files')} clean")
         if verify.get("name_invalid_files"):
@@ -757,13 +896,9 @@ def _engine_state(
     current = bool(raw) and key_match and int(pipeline or 0) == PIPELINE_VERSION
 
     verify = raw.get("verify") if isinstance(raw.get("verify"), dict) else {}
-    norm_summary = (
-        raw.get("normalize") if isinstance(raw.get("normalize"), dict) else {}
-    )
+    norm_summary = raw.get("normalize") if isinstance(raw.get("normalize"), dict) else {}
     files = int(raw.get("files") or 0)
-    norm_files = int(
-        raw.get("norm_files") or norm_summary.get("files") or norm.get("files") or 0
-    )
+    norm_files = int(raw.get("norm_files") or norm_summary.get("files") or norm.get("files") or 0)
     clean = int(verify.get("clean_files") or 0)
     bad = int(verify.get("source_error_files") or 0)
     invalid = int(verify.get("name_invalid_files") or 0)
@@ -844,14 +979,10 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
             None,
         )
     if chosen is None:
-        chosen = next(
-            (t for t in targets if t["id"].startswith("6e142fade")), targets[0]
-        )
+        chosen = next((t for t in targets if t["id"].startswith("6e142fade")), targets[0])
 
     run_dir = paths.RUNS_ROOT / chosen["id"]
-    cache_base = (
-        paths.jar_cache_dir(chosen["sha256"]) if chosen.get("sha256") else Path()
-    )
+    cache_base = paths.jar_cache_dir(chosen["sha256"]) if chosen.get("sha256") else Path()
     fp = _read(run_dir / "fingerprint.json", {}) or {}
     decomp = _read(run_dir / "decompile.json", {}) or {}
     verify_doc = _read(run_dir / "verify.json", {}) or {}
@@ -867,13 +998,9 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
             if slot.is_dir():
                 stages.append(_stage_record(slot))
 
-    chosen_counts = (
-        decomp.get("chosen") if isinstance(decomp.get("chosen"), dict) else {}
-    )
+    chosen_counts = decomp.get("chosen") if isinstance(decomp.get("chosen"), dict) else {}
     merged = decomp.get("merged") if isinstance(decomp.get("merged"), dict) else {}
-    merged_verify = (
-        merged.get("verify") if isinstance(merged.get("verify"), dict) else {}
-    )
+    merged_verify = merged.get("verify") if isinstance(merged.get("verify"), dict) else {}
     unresolved = int(decomp.get("unresolved_classes") or 0)
     merged_files = int(merged.get("files") or 0)
     merged_ratio = merged_verify.get("source_clean_ratio")
@@ -887,9 +1014,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         s["state"] == "running" for s in stages
     )
     ready_engines = [
-        e
-        for e in engines
-        if e["current"] and e["norm_files"] > 0 and e["verified"] and e["map_ok"]
+        e for e in engines if e["current"] and e["norm_files"] > 0 and e["verified"] and e["map_ok"]
     ]
     selftest = _selftest_state()
     tests_state = selftest["tests"]
@@ -898,9 +1023,11 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     mcp_tests = selftest.get("mcp_tests") or {}
     updater_tests = selftest.get("updater_tests") or {}
     rust_tests = selftest.get("rust_tests") or {}
+    patch_tests = selftest.get("patch_tests") or {}
     mcp_probe = selftest.get("mcp_probe") or {}
     updater_probe = selftest.get("updater_probe") or {}
     rust_probe = selftest.get("rust_probe") or {}
+    patch_probe = selftest.get("patch_probe") or {}
     driver_state = selftest["driver"]
 
     # ── gate grades from real evidence ────────────────────────────────
@@ -931,8 +1058,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         grades["tests"] = (
             "F",
             20,
-            f"pytest rc {tests_state.get('rc')} · "
-            f"{str(tests_state.get('summary', ''))[:120]}",
+            f"pytest rc {tests_state.get('rc')} · {str(tests_state.get('summary', ''))[:120]}",
         )
 
     # driver_core: direct CLI contract probes + test_cli
@@ -981,8 +1107,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     corpus_bench = _read(paths.WORK / "corpus_benchmark.json", None)
     families = (
         corpus_bench.get("families")
-        if isinstance(corpus_bench, dict)
-        and isinstance(corpus_bench.get("families"), dict)
+        if isinstance(corpus_bench, dict) and isinstance(corpus_bench.get("families"), dict)
         else {}
     )
     fam_total = len(families)
@@ -1007,12 +1132,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         and isinstance(rec.get("merged"), dict)
         and rec["merged"].get("source_clean_ratio") is not None
     )
-    if (
-        fam_total
-        and matched == fam_total
-        and structural == fam_total
-        and fam_total >= 3
-    ):
+    if fam_total and matched == fam_total and structural == fam_total and fam_total >= 3:
         grades["fingerprint_rules"] = (
             "A",
             96,
@@ -1073,12 +1193,8 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     # normalize gate: merged verify after normalization + rewrite counts
     if merged_files and merged_verify:
         g, sc = _grade_ratio(merged_ratio, merged_invalid, 0)
-        renamed_total = sum(
-            int(s["summary"].get("renamed_files") or 0) for s in norm_slots
-        )
-        tokens_total = sum(
-            int(s["summary"].get("tokens_rewritten") or 0) for s in norm_slots
-        )
+        renamed_total = sum(int(s["summary"].get("renamed_files") or 0) for s in norm_slots)
+        tokens_total = sum(int(s["summary"].get("tokens_rewritten") or 0) for s in norm_slots)
         grades["normalize"] = (
             g,
             sc,
@@ -1143,9 +1259,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     if merged_files and merged_verify and decomp_current:
         base_g, base_sc = _grade_ratio(merged_ratio, merged_invalid, 0)
         cov_text = (
-            f"{merged_files}/{jar_classes} classes"
-            if jar_classes
-            else f"{merged_files} classes"
+            f"{merged_files}/{jar_classes} classes" if jar_classes else f"{merged_files} classes"
         )
         if base_g == "A" and (coverage is None or coverage >= 0.995):
             if unresolved == 0 and (coverage is None or coverage >= 0.999):
@@ -1185,11 +1299,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     verify_source = (
         merged_verify
         if merged_verify and merged_verify.get("files")
-        else (
-            verify_doc.get("summary")
-            if isinstance(verify_doc.get("summary"), dict)
-            else {}
-        )
+        else (verify_doc.get("summary") if isinstance(verify_doc.get("summary"), dict) else {})
     )
     v_keys = (
         "files",
@@ -1200,9 +1310,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         "dependency_error_files",
     )
     partition_ok = bool(verify_source) and all(k in verify_source for k in v_keys)
-    helper_ok = verify_source.get("helper") is True and bool(
-        verify_source.get("compiler")
-    )
+    helper_ok = verify_source.get("helper") is True and bool(verify_source.get("compiler"))
     ratio_ok = isinstance(verify_source.get("source_clean_ratio"), (int, float))
     if partition_ok and helper_ok and ratio_ok and tests_state.get("ok"):
         compiler_name = Path(str(verify_source.get("compiler"))).name
@@ -1292,25 +1400,16 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     unpack_current = bool(
         unpack_report.get("stage") == "unpack"
         and unpack_report.get("unpack_version") == unpack_version
-        and (
-            not chosen.get("sha256")
-            or unpack_report.get("sha256") == chosen.get("sha256")
-        )
+        and (not chosen.get("sha256") or unpack_report.get("sha256") == chosen.get("sha256"))
     )
     unpack_verdict = (
-        unpack_report.get("verdict")
-        if isinstance(unpack_report.get("verdict"), dict)
-        else {}
+        unpack_report.get("verdict") if isinstance(unpack_report.get("verdict"), dict) else {}
     )
     unpack_archive = (
-        unpack_report.get("archive")
-        if isinstance(unpack_report.get("archive"), dict)
-        else {}
+        unpack_report.get("archive") if isinstance(unpack_report.get("archive"), dict) else {}
     )
     unpack_signals = (
-        unpack_report.get("signals")
-        if isinstance(unpack_report.get("signals"), list)
-        else []
+        unpack_report.get("signals") if isinstance(unpack_report.get("signals"), list) else []
     )
     unpack_loader = str(unpack_verdict.get("loader") or "")
     unpack_conf = float(unpack_verdict.get("confidence") or 0)
@@ -1319,9 +1418,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         if isinstance(unpack_report.get("extracted"), list)
         else 0
     )
-    unpack_tests_ok = (
-        bool(unpack_tests.get("ok")) and int(unpack_tests.get("passed") or 0) >= 7
-    )
+    unpack_tests_ok = bool(unpack_tests.get("ok")) and int(unpack_tests.get("passed") or 0) >= 7
     unpack_corpus_shas: set[str] = set()
     if paths.RUNS_ROOT.is_dir():
         for other in paths.RUNS_ROOT.iterdir():
@@ -1381,9 +1478,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
 
     # ── Rust driver: built binary + real scans + parity tests ───────────
     rust_built = bool(rust_probe.get("built"))
-    rust_scans = (
-        rust_probe.get("scans") if isinstance(rust_probe.get("scans"), list) else []
-    )
+    rust_scans = rust_probe.get("scans") if isinstance(rust_probe.get("scans"), list) else []
     rust_n = len(rust_scans)
     rust_ok_scans = sum(1 for s in rust_scans if isinstance(s, dict) and s.get("ok"))
     rust_parity = bool(rust_probe.get("parity_ok"))
@@ -1420,9 +1515,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     mcp_tools = int(mcp_probe.get("tools") or 0)
     mcp_t_pass = int(mcp_tests.get("passed") or 0)
     mcp_tests_ok = bool(mcp_tests.get("ok")) and mcp_t_pass >= 6
-    mcp_probe_ok = (
-        bool(mcp_probe.get("ok")) and mcp_tools >= 10 and bool(mcp_probe.get("info_ok"))
-    )
+    mcp_probe_ok = bool(mcp_probe.get("ok")) and mcp_tools >= 10 and bool(mcp_probe.get("info_ok"))
     mcp_basis = (
         f"stdio {mcp_probe.get('protocol') or 'no reply'} · {mcp_tools} tools · "
         f"xtrax_info call {'ok' if mcp_probe.get('info_ok') else 'failed'} · "
@@ -1445,8 +1538,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     upd_tests_ok = bool(updater_tests.get("ok")) and upd_t_pass >= 6
     upd_probe_ok = bool(updater_probe.get("ok")) and upd_total >= 16
     upd_basis = (
-        f"Ed25519 updater selftest {upd_passed}/{upd_total} · "
-        f"updater tests {upd_t_pass} passed"
+        f"Ed25519 updater selftest {upd_passed}/{upd_total} · updater tests {upd_t_pass} passed"
     )
     if upd_present and upd_probe_ok and upd_tests_ok:
         grades["autoupdate"] = ("A", 92, upd_basis)
@@ -1457,9 +1549,80 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     else:
         grades["autoupdate"] = ("F", 0, "no artifact: xtrax/xtraxlib/updater.py")
 
-    # patch engine not yet implemented: artifact presence only
-    if (HERE / "xtraxlib" / "patch.py").exists():
-        grades["patch"] = ("C", 65, "xtraxlib/patch.py present · not benchmarked")
+    # ── Patch engine: real oracle jar + JVM run + report + tests ─────────
+    patch_present = (HERE / "xtraxlib" / "patch.py").is_file()
+    patch_version = getattr(patch_stage, "PATCH_VERSION", "")
+    plain_jar = ROOT / "corpus" / "plain" / "sample.jar"
+    plain_sha = sha256_file(plain_jar) if plain_jar.is_file() else ""
+    patch_report = _read(paths.jar_work_dir(plain_sha) / "patch.json", {}) if plain_sha else {}
+    if not isinstance(patch_report, dict):
+        patch_report = {}
+    p_applied = patch_report.get("applied")
+    p_first = (
+        p_applied[0]
+        if isinstance(p_applied, list) and p_applied and isinstance(p_applied[0], dict)
+        else {}
+    )
+    p_target = patch_probe.get("target") or {}
+    p_art = patch_report.get("patched_jar")
+    p_art_ok = bool(
+        isinstance(p_art, str)
+        and p_art
+        and Path(p_art).is_file()
+        and patch_report.get("patched_sha256")
+        and sha256_file(Path(p_art)) == patch_report.get("patched_sha256")
+    )
+    patch_report_current = bool(
+        patch_report.get("stage") == "patch"
+        and patch_report.get("patch_version") == patch_version
+        and patch_report.get("ok") is True
+        and patch_report.get("sha256") == plain_sha
+        and (patch_report.get("rules") or {}).get("sha256") == patch_probe.get("rules_sha256")
+        and p_first.get("class") == "sample/License"
+        and p_first.get("method") == "verify"
+        and p_first.get("descriptor") == "()Z"
+        and (p_first.get("original") or {}).get("code_hex") == p_target.get("orig_hex")
+        and (p_first.get("patched") or {}).get("code_hex") == p_target.get("patched_hex")
+        and patch_report.get("changed_entries") == ["sample/License.class"]
+        and p_art_ok
+    )
+    patch_t_pass = int(patch_tests.get("passed") or 0)
+    patch_tests_ok = bool(patch_tests.get("ok")) and patch_t_pass >= 10
+    patch_engine_ok = bool(patch_probe.get("engine_ok")) and bool(patch_probe.get("ok"))
+    patch_jvm_ok = bool(patch_probe.get("jvm_ok"))
+    patch_oracle_ok = bool(patch_probe.get("oracle_ok"))
+    patch_basis = (
+        f"oracle {p_target.get('class')}.{p_target.get('method')}"
+        f"{p_target.get('descriptor')} {p_target.get('orig_len')}B→"
+        f"{len(p_target.get('patched_hex') or '') // 2}B · "
+        f"JVM {'unlicensed→licensed' if patch_jvm_ok else 'verify/run failed'} · "
+        f"report {'current' if patch_report_current else 'stale/missing'} · "
+        f"patch tests {patch_t_pass} passed"
+    )
+    version_current = patch_version == patch_probe.get("patch_version")
+    if (
+        patch_present
+        and version_current
+        and patch_report_current
+        and patch_engine_ok
+        and patch_oracle_ok
+        and patch_tests_ok
+    ):
+        grades["patch"] = ("A", 94, patch_basis)
+    elif patch_present and (
+        (patch_report_current and (patch_engine_ok or patch_tests_ok))
+        or (patch_oracle_ok and patch_tests_ok)
+        or patch_oracle_ok
+    ):
+        grades["patch"] = ("B", 86, patch_basis)
+    elif patch_present and (patch_report or patch_probe.get("present")):
+        grades["patch"] = ("C", 70, patch_basis)
+    elif patch_present:
+        grades["patch"] = (
+            "D",
+            55,
+            "xtraxlib/patch.py present but no oracle probe/report evidence",
+        )
     else:
         grades["patch"] = (
             "F",
@@ -1469,23 +1632,15 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
 
     # ── job checklist ─────────────────────────────────────────────────
     rules_ok = bool(
-        fam_total
-        and matched == fam_total
-        and structural == fam_total
-        and fam_total >= 3
+        fam_total and matched == fam_total and structural == fam_total and fam_total >= 3
     )
     fallback_total = int(decomp.get("jar_classes") or 0)
     resolved_n = max(0, fallback_total - unresolved) if fallback_total else 0
     fallback_cov = (resolved_n / fallback_total) if fallback_total else 0.0
     fallback_done = (
-        decomp_current
-        and bool(chosen_counts)
-        and fallback_total > 0
-        and fallback_cov >= 0.995
+        decomp_current and bool(chosen_counts) and fallback_total > 0 and fallback_cov >= 0.995
     )
-    chosen_summary = "+".join(
-        f"{eng}:{count}" for eng, count in chosen_counts.items() if count
-    )
+    chosen_summary = "+".join(f"{eng}:{count}" for eng, count in chosen_counts.items() if count)
     rename_checks = [
         (HERE / "xtrax.py").is_file(),
         (HERE / "xtraxlib").is_dir(),
@@ -1495,7 +1650,6 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
     ]
     rename_pass = sum(1 for ok in rename_checks if ok)
     rename_done = rename_pass == len(rename_checks)
-    rust_present = (HERE / "Cargo.toml").is_file()
     jobs = [
         {
             "id": "normalize",
@@ -1528,11 +1682,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
             "id": "fingerprint",
             "title": "Structural fingerprint detectors",
             "state": "done" if rules_ok else ("active" if corpus_bench else "pending"),
-            "progress": 1.0
-            if rules_ok
-            else round(matched / fam_total, 3)
-            if fam_total
-            else 0.0,
+            "progress": 1.0 if rules_ok else round(matched / fam_total, 3) if fam_total else 0.0,
             "note": grades["fingerprint_rules"][2],
         },
         {
@@ -1560,18 +1710,10 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
             "title": "Rust xtrax.exe",
             "state": "done"
             if (grades["rust_exe"][0] in ("A", "B") and rust_built)
-            else (
-                "active"
-                if (rust_built or (HERE / "Cargo.toml").is_file())
-                else "pending"
-            ),
+            else ("active" if (rust_built or (HERE / "Cargo.toml").is_file()) else "pending"),
             "progress": 1.0
             if (grades["rust_exe"][0] in ("A", "B") and rust_built)
-            else (
-                0.85
-                if rust_built
-                else (0.4 if (HERE / "Cargo.toml").is_file() else 0.0)
-            ),
+            else (0.85 if rust_built else (0.4 if (HERE / "Cargo.toml").is_file() else 0.0)),
             "note": grades["rust_exe"][2],
         },
         {
@@ -1588,9 +1730,13 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         {
             "id": "patch",
             "title": "Patch engine + oracle",
-            "state": "done" if (HERE / "xtraxlib/patch.py").exists() else "pending",
-            "progress": 1.0 if (HERE / "xtraxlib/patch.py").exists() else 0.0,
-            "note": "Rule engine not started",
+            "state": "done"
+            if grades["patch"][0] in ("A", "B")
+            else ("active" if patch_present else "pending"),
+            "progress": 1.0
+            if grades["patch"][0] in ("A", "B")
+            else (0.7 if patch_present else 0.0),
+            "note": grades["patch"][2],
         },
         {
             "id": "mcp",
@@ -1598,9 +1744,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
             "state": "done"
             if grades["mcp"][0] in ("A", "B")
             else ("active" if mcp_present else "pending"),
-            "progress": 1.0
-            if grades["mcp"][0] in ("A", "B")
-            else (0.7 if mcp_present else 0.0),
+            "progress": 1.0 if grades["mcp"][0] in ("A", "B") else (0.7 if mcp_present else 0.0),
             "note": grades["mcp"][2],
         },
         {
@@ -1643,9 +1787,7 @@ def build_status(target_id: Optional[str] = None) -> dict[str, Any]:
         "tests": 1,
     }
     total_w = sum(weights.values())
-    score = round(
-        sum(grades[gid][1] * weights.get(gid, 1) for gid in grades) / total_w, 1
-    )
+    score = round(sum(grades[gid][1] * weights.get(gid, 1) for gid in grades) / total_w, 1)
     core_ids = [
         "driver_core",
         "fingerprint_engine",
@@ -1815,9 +1957,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="xtrax-progress")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument(
-        "--open", action="store_true", help="open the dashboard in a browser"
-    )
+    parser.add_argument("--open", action="store_true", help="open the dashboard in a browser")
     args = parser.parse_args(argv)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     url = f"http://{args.host}:{args.port}/"

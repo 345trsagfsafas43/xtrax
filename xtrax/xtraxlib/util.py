@@ -8,9 +8,10 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Optional
 
 DEFAULT_TIMEOUT = 900
 
@@ -58,7 +59,7 @@ def sha256_json(obj: Any) -> str:
 
 def read_json(path: Path, default: Any = None) -> Any:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return default

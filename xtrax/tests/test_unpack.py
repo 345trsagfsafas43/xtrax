@@ -7,8 +7,6 @@ import struct
 import zipfile
 from pathlib import Path
 
-import pytest
-
 from xtraxlib import paths, unpack
 
 

@@ -26,13 +26,13 @@ import copy
 import hashlib
 import json
 import os
-import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 SCHEMA_VERSION = 1
 MAX_MANIFEST_BYTES = 1 << 20
@@ -356,7 +356,7 @@ def load_verified_manifest(path: Path, public_key_hex: str) -> dict[str, Any]:
 
 def _read_json(path: Path) -> Optional[dict[str, Any]]:
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return None

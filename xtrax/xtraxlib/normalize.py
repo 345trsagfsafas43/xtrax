@@ -38,7 +38,7 @@ from typing import Any, Optional
 
 from . import verify as verify_stage
 from .cache import StageCache
-from .util import ensure_dir, read_json, relpath, reset_dir, sha256_file, write_json
+from .util import read_json, relpath, reset_dir, sha256_file, write_json
 
 MAP_VERSION = "1"
 REVISION = "2"
@@ -54,7 +54,10 @@ TOKEN_RE = re.compile(
   | (?P<textblock>\"\"\"(?:.|\n)*?\"\"\")
   | (?P<str>\"(?:\\.|[^"\\])*\")
   | (?P<chr>'(?:\\.|[^'\\])*')
-  | (?P<number>(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)[fFdDlL]?(?![A-Za-z0-9_$]))
+  | (?P<number>(
+        (?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?)
+        [fFdDlL]?(?![A-Za-z0-9_$])
+    ))
   | (?P<word>[0-9][A-Za-z0-9_$]*)
   | (?P<id>[A-Za-z_$][A-Za-z0-9_$]*)
   | (?P<punct>::|.)
@@ -354,13 +357,9 @@ def _rewrite_file(
                             if mapped is not None:
                                 repl[_sidx] = mapped
                             elif ckind == "word":
-                                repl[_sidx] = generic_map.get(stext) or sanitize_class(
-                                    stext
-                                )
+                                repl[_sidx] = generic_map.get(stext) or sanitize_class(stext)
                             else:
-                                repl[_sidx] = class_map.get(stext) or sanitize_class(
-                                    stext
-                                )
+                                repl[_sidx] = class_map.get(stext) or sanitize_class(stext)
                 else:
                     pkg_len = 0
                     if wildcard:
@@ -381,13 +380,9 @@ def _rewrite_file(
                             if mapped is not None:
                                 repl[sidx] = mapped
                             elif ckind == "word":
-                                repl[sidx] = generic_map.get(stext) or sanitize_class(
-                                    stext
-                                )
+                                repl[sidx] = generic_map.get(stext) or sanitize_class(stext)
                             else:
-                                repl[sidx] = class_map.get(stext) or sanitize_class(
-                                    stext
-                                )
+                                repl[sidx] = class_map.get(stext) or sanitize_class(stext)
             i = j + 1
             continue
 
@@ -450,9 +445,7 @@ def _rewrite_file(
         # head of a qualified chain or a bare name
         chain: list[int] = [i]
         j = i
-        while (
-            j + 2 < n and sig[j + 1][2] == "." and is_name(sig[j + 2][1], sig[j + 2][2])
-        ):
+        while j + 2 < n and sig[j + 1][2] == "." and is_name(sig[j + 2][1], sig[j + 2][2]):
             j += 2
             chain.append(j)
         segment_texts = [sig[c][2] for c in chain]
@@ -505,11 +498,7 @@ def normalize_tree(
     started = time.monotonic()
     src_dir = Path(src_dir).resolve()
     dest_dir = Path(dest_dir).resolve()
-    if (
-        dest_dir == src_dir
-        or src_dir in dest_dir.parents
-        or dest_dir in src_dir.parents
-    ):
+    if dest_dir == src_dir or src_dir in dest_dir.parents or dest_dir in src_dir.parents:
         raise ValueError(f"normalize dest overlaps source: {src_dir} -> {dest_dir}")
     if not src_dir.is_dir():
         raise ValueError(f"source dir not found: {src_dir}")
@@ -523,9 +512,7 @@ def normalize_tree(
     vf_fixed = 0
     class_keys: dict[str, str] = {}
     for info in infos:
-        new_text, count, vf = _rewrite_file(
-            info, pkg_map, class_map, generic_map, pkg_paths
-        )
+        new_text, count, vf = _rewrite_file(info, pkg_map, class_map, generic_map, pkg_paths)
         tokens_rewritten += count
         vf_fixed += vf
         new_pkg = [pkg_map.get(s) or sanitize_package(s) for s in info.effective_pkg]
@@ -598,9 +585,7 @@ def normalize_cached(
         "source": tag,
         "src_dir": str(src_dir),
         "aliases": aliases,
-        "src_fingerprint": _tree_fingerprint(src_dir)
-        if src_dir.is_dir()
-        else "missing",
+        "src_fingerprint": _tree_fingerprint(src_dir) if src_dir.is_dir() else "missing",
     }
     key = cache.key(stage, params, tool_ids)
     slot = cache.open(stage, key)
@@ -694,7 +679,7 @@ def derive_aliases(src_dir: Path, jar_keys: set[str]) -> dict[str, dict[str, str
         decl_pkg = _decl_package(sig)
         raw_pkg = decl_pkg if decl_pkg is not None else path_pkg
         if len(raw_pkg) == len(orig_pkg):
-            for raw_seg, orig_seg in zip(raw_pkg, orig_pkg):
+            for raw_seg, orig_seg in zip(raw_pkg, orig_pkg, strict=True):
                 add_alias(
                     pkg_alias,
                     pkg_ambiguous,
