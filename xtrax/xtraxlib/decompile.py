@@ -7,11 +7,32 @@ cascade order whose source file has no source-level compile errors wins.
 The cascade order is cheap-and-good first: Vineflower, CFR, Procyon, jadx.
 Each engine's verified directory is cached under the jar hash, so a rerun
 costs one directory stat.
+
+Pre-flight limits
+-----------------
+Before any engine launches, the jar is measured from its zip central directory
+only (nothing is extracted). A jar over any threshold is rejected immediately
+with ``limited: true`` and a ``note`` naming the limit and the measured value,
+instead of grinding through engine timeouts. Thresholds are read from the
+environment on every call:
+
+``XTRAX_MAX_CLASSES``
+    Maximum ``.class`` entries (default 5000).
+``XTRAX_MAX_JAR_BYTES``
+    Maximum jar file size in bytes (default 209715200 = 200 MB).
+``XTRAX_MAX_UNCOMPRESSED_BYTES``
+    Maximum sum of declared uncompressed entry sizes (default 1073741824 = 1 GB).
+``XTRAX_MAX_ENTRIES``
+    Maximum zip entries of any kind (default 200000), a zip-bomb grind guard.
+
+A value that is not a positive integer (empty, non-numeric, zero, negative)
+falls back to its default, so a typo cannot disable the guard.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import re
 import shutil
 import time
@@ -49,10 +70,116 @@ ENGINE_TIMEOUTS = {
     "jadx": 900,
 }
 
+# Pre-flight thresholds. Decompiling is the most expensive stage (four engines
+# over the whole jar, then a merged javac verify), so oversized inputs fail
+# fast from the central directory alone. See the module docstring for the env
+# names and the invalid-value fallback rule.
+DEFAULT_MAX_CLASSES = 5000
+DEFAULT_MAX_JAR_BYTES = 200 * 1024 * 1024
+DEFAULT_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024
+DEFAULT_MAX_ENTRIES = 200_000
 
-def engine_command(
-    engine: str, tools: dict, jar: Path, out_dir: Path
-) -> Optional[list[str]]:
+LIMIT_ENV: dict[str, tuple[str, int]] = {
+    "max_classes": ("XTRAX_MAX_CLASSES", DEFAULT_MAX_CLASSES),
+    "max_jar_bytes": ("XTRAX_MAX_JAR_BYTES", DEFAULT_MAX_JAR_BYTES),
+    "max_uncompressed_bytes": (
+        "XTRAX_MAX_UNCOMPRESSED_BYTES",
+        DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    ),
+    "max_entries": ("XTRAX_MAX_ENTRIES", DEFAULT_MAX_ENTRIES),
+}
+
+
+def _env_limit(name: str, default: int) -> int:
+    """Positive integer from the environment, else the default."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    text = raw.strip()
+    if not text:
+        return default
+    try:
+        value = int(text, 10)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def limits_from_env() -> dict[str, int]:
+    """Current pre-flight limits, re-read from the environment on every call."""
+    return {key: _env_limit(env, default) for key, (env, default) in LIMIT_ENV.items()}
+
+
+def check_limits(jar: Path, limits: Optional[dict[str, int]] = None) -> dict[str, Any]:
+    """Measure a jar cheaply and report which decompile limits it violates.
+
+    Only the zip central directory is read (no entry is decompressed) plus the
+    jar's own file size. Central-directory sizes are attacker-controlled for a
+    hostile zip, but they are exactly what the engines will expand against.
+    """
+    if limits is None:
+        applied = limits_from_env()
+    else:
+        # Explicit limits are complete: missing or non-positive keys take the
+        # built-in default, not the environment.
+        applied = {}
+        for key, (_, default) in LIMIT_ENV.items():
+            value = limits.get(key, default)
+            applied[key] = value if isinstance(value, int) and value > 0 else default
+    jar_bytes = jar.stat().st_size
+    class_count = 0
+    entry_count = 0
+    uncompressed_bytes = 0
+    with zipfile.ZipFile(jar) as zf:
+        for info in zf.infolist():
+            entry_count += 1
+            uncompressed_bytes += info.file_size
+            if info.filename.endswith(".class"):
+                class_count += 1
+
+    checks = (
+        ("max_classes", "class_count", "classes"),
+        ("max_entries", "entry_count", "entries"),
+        ("max_jar_bytes", "jar_bytes", "jar bytes"),
+        ("max_uncompressed_bytes", "uncompressed_bytes", "uncompressed bytes"),
+    )
+    measured = {
+        "class_count": class_count,
+        "entry_count": entry_count,
+        "jar_bytes": jar_bytes,
+        "uncompressed_bytes": uncompressed_bytes,
+    }
+    tripped: list[dict[str, Any]] = []
+    for limit_key, measure_key, label in checks:
+        env_name, default = LIMIT_ENV[limit_key]
+        threshold = int(applied.get(limit_key, default))
+        value = measured[measure_key]
+        if value > threshold:
+            tripped.append(
+                {
+                    "limit": limit_key,
+                    "env": env_name,
+                    "value": value,
+                    "threshold": threshold,
+                    "message": f"{label} {value} > {threshold} ({env_name})",
+                }
+            )
+    note: Optional[str] = None
+    if tripped:
+        note = "decompile limit exceeded: " + "; ".join(item["message"] for item in tripped)
+    return {
+        "class_count": class_count,
+        "entry_count": entry_count,
+        "jar_bytes": jar_bytes,
+        "uncompressed_bytes": uncompressed_bytes,
+        "limits": applied,
+        "tripped": tripped,
+        "limited": bool(tripped),
+        "note": note,
+    }
+
+
+def engine_command(engine: str, tools: dict, jar: Path, out_dir: Path) -> Optional[list[str]]:
     java_tool = tools.get("java")
     if not java_tool or not java_tool.available:
         return None
@@ -303,18 +430,14 @@ def _run_engine(
             use_cache=use_cache,
             aliases=aliases,
         )
-        cached_norm = (
-            cached.get("normalize") if isinstance(cached.get("normalize"), dict) else {}
-        )
+        cached_norm = cached.get("normalize") if isinstance(cached.get("normalize"), dict) else {}
         cached_aliases = cached_norm.get("aliases")
         if cached_aliases is None:
             cached_aliases = {}
-        norm_same = cached_aliases == aliases and _norm_signature(
-            cached_norm
-        ) == _norm_signature(norm_result)
-        cached_verify = (
-            cached.get("verify") if isinstance(cached.get("verify"), dict) else {}
+        norm_same = cached_aliases == aliases and _norm_signature(cached_norm) == _norm_signature(
+            norm_result
         )
+        cached_verify = cached.get("verify") if isinstance(cached.get("verify"), dict) else {}
         norm_src = Path(str(norm_result.get("dir") or (src_dir.parent / "src")))
         norm_sources = _java_sources(norm_src) if norm_src.is_dir() else []
         verify_current = bool(
@@ -324,11 +447,7 @@ def _run_engine(
             and "compilable_files" in cached_verify
             and isinstance(cached.get("source_error_counts"), dict)
         )
-        if (
-            norm_same
-            and verify_current
-            and int(cached.get("norm_files") or 0) == len(norm_sources)
-        ):
+        if norm_same and verify_current and int(cached.get("norm_files") or 0) == len(norm_sources):
             result = dict(cached)
             result["cached"] = True
             result["normalize"] = _normalize_summary(norm_result, aliases)
@@ -451,6 +570,48 @@ def _run_engine(
     return result
 
 
+def _limited_report(
+    jar: Path,
+    order: list[str],
+    cache: StageCache,
+    checked: dict[str, Any],
+    started: float,
+) -> dict[str, Any]:
+    """Stage report for a jar rejected by the pre-flight guard.
+
+    Carries the same keys as a normal decompile result with empty engine and
+    merge sections, plus ``limited`` and the measured counts. No engine ran
+    and no source tree was created.
+    """
+    return {
+        "stage": "decompile",
+        "pipeline": PIPELINE_VERSION,
+        "map_version": normalize.MAP_VERSION,
+        "toolset": paths.TOOLSET_VERSION,
+        "jar": str(jar),
+        "sha256": cache.jar_sha256,
+        "cascade_order": order,
+        "engines": [],
+        "merged": {"dir": None, "files": 0, "verify": {}, "samples": []},
+        "chosen": {engine: 0 for engine in order},
+        "best_effort": 0,
+        "best_effort_sample": [],
+        "jar_classes": checked["class_count"],
+        "unresolved_classes": 0,
+        "unresolved_sample": [],
+        "ok": False,
+        "limited": True,
+        "note": checked["note"],
+        "limits": checked["limits"],
+        "tripped": checked["tripped"],
+        "class_count": checked["class_count"],
+        "entry_count": checked["entry_count"],
+        "jar_bytes": checked["jar_bytes"],
+        "uncompressed_bytes": checked["uncompressed_bytes"],
+        "seconds": round(time.monotonic() - started, 3),
+    }
+
+
 def cascade(
     jar: Path,
     major: Optional[int],
@@ -463,6 +624,22 @@ def cascade(
 ) -> dict[str, Any]:
     started = time.monotonic()
     order = [e for e in (engines or list(ENGINES))]
+
+    # Pre-flight: reject oversized jars before any thread, engine or output
+    # directory exists. The CLI contract is stage JSON with exit 0, so this
+    # returns a report rather than raising.
+    checked = check_limits(jar)
+    if checked["limited"]:
+        progress.event(
+            "decompile",
+            f"limited: {checked['note']}",
+            sha=cache.jar_sha256[:16],
+        )
+        report = _limited_report(jar, order, cache, checked, started)
+        write_json(work_dir / "decompile.json", report)
+        write_json(work_dir / "chosen.json", {})
+        return report
+
     results: list[dict[str, Any]] = []
     indexes: dict[str, dict[str, Path]] = {}
     error_sets: dict[str, set[str]] = {}
@@ -503,19 +680,13 @@ def cascade(
             map_doc = read_json(norm_base / "map.json", default={}) or {}
             if not isinstance(map_doc, dict):
                 map_doc = {}
-            indexes[engine] = normalized_index(
-                raw_src, norm_base / "src", map_doc, jar_keys
-            )
+            indexes[engine] = normalized_index(raw_src, norm_base / "src", map_doc, jar_keys)
             error_sets[engine] = {
-                str(item).replace("\\", "/")
-                for item in result.get("source_error_files", [])
+                str(item).replace("\\", "/") for item in result.get("source_error_files", [])
             }
             raw_counts = result.get("source_error_counts")
             error_counts[engine] = (
-                {
-                    str(name).replace("\\", "/"): int(count)
-                    for name, count in raw_counts.items()
-                }
+                {str(name).replace("\\", "/"): int(count) for name, count in raw_counts.items()}
                 if isinstance(raw_counts, dict)
                 else {}
             )
@@ -568,9 +739,7 @@ def cascade(
                 owner = merged_owner.get(norm_key)
                 if owner is not None and owner != key:
                     continue
-                src = (
-                    cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
-                )
+                src = cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
                 if not src.is_file():
                     continue
                 normal = norm_key + ".java"
@@ -582,9 +751,7 @@ def cascade(
                     best = candidate
             if best is not None:
                 _, _, engine, norm_key = best
-                src = (
-                    cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
-                )
+                src = cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
                 dest = merged_dir / (norm_key + ".java")
                 ensure_dir(dest.parent)
                 shutil.copy2(src, dest)

@@ -69,6 +69,222 @@ def test_extract_verify_method_code() -> None:
     assert code.exception_table == []
 
 
+# ── replacement bytecode pre-flight ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "code_hex",
+    [
+        "04 ac",  # iconst_1; ireturn
+        "03 ac",  # iconst_0; ireturn
+        "10 2a ac",  # bipush 42; ireturn
+        "11 04 d2 ac",  # sipush 1234; ireturn
+        "12 00 ac",  # ldc #0; ireturn
+        "13 00 01 ac",  # ldc_w #1; ireturn
+        "14 00 02 57 04 ac",  # ldc2_w #2; pop2; iconst_1; ireturn
+        "2a b6 00 01 57 04 ac",  # aload_0; invokevirtual #1; pop; iconst_1; ireturn
+        "b9 00 01 01 00 57 04 ac",  # invokeinterface #1 count 1; pop; iconst_1; ireturn
+        "c4 15 00 01 ac",  # wide iload 1; ireturn
+        "c4 84 00 01 00 01 03 ac",  # wide iinc 1, 1; iconst_0; ireturn
+        "01 bf",  # aconst_null; athrow (straight-line throw, no frames needed)
+        "b1",  # return
+    ],
+)
+def test_preflight_accepts_straight_line_code(code_hex: str) -> None:
+    patch.validate_replacement_code(bytes.fromhex(code_hex))
+    # Same verdict with keep_code_attributes set: straight-line stays allowed.
+    patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True)
+
+
+@pytest.mark.parametrize(
+    ("code_hex", "label"),
+    [
+        ("03 9a 00 04 04 ac", "0x9a (ifne)"),
+        ("a7 00 04 03 ac", "0xa7 (goto)"),
+        ("03 03 a2 00 03 ac", "0xa2 (if_icmpge)"),
+        ("01 c6 00 04 03 ac", "0xc6 (ifnull)"),
+        ("01 c7 00 04 03 ac", "0xc7 (ifnonnull)"),
+        ("a8 00 03 00", "0xa8 (jsr)"),
+        ("a9 00", "0xa9 (ret)"),
+        ("c8 00 00 00 05 03 ac", "0xc8 (goto_w)"),
+        ("c9 00 00 00 05 03 ac", "0xc9 (jsr_w)"),
+        (
+            "aa 000000 00000014 00000000 00000000 00000014 03 ac",
+            "0xaa (tableswitch)",
+        ),
+        (
+            "ab 000000 00000014 00000001 00000000 00000014 03 ac",
+            "0xab (lookupswitch)",
+        ),
+    ],
+)
+def test_preflight_rejects_branchy_code_naming_opcode(code_hex: str, label: str) -> None:
+    with pytest.raises(patch.RuleError) as excinfo:
+        patch.validate_replacement_code(bytes.fromhex(code_hex))
+    message = str(excinfo.value)
+    assert label in message
+    assert "StackMapTable" in message
+    assert "keep_code_attributes" in message
+    assert isinstance(excinfo.value, ValueError)
+
+
+@pytest.mark.parametrize(
+    ("code_hex", "fragment"),
+    [
+        # Branch targets outside [0, len(code)).
+        ("9a 00 7f 03 ac", "outside the code bounds"),
+        ("a7 ff fb", "outside the code bounds"),
+        ("c8 00 00 00 ff 03 ac", "outside the code bounds"),
+        (
+            "aa 000000 00000040 00000000 00000000 00000040 03 ac",
+            "outside the code bounds",
+        ),
+        # Branch target landing inside another instruction's operands.
+        ("a7 00 02 10 05 ac", "instruction boundary"),
+        ("03 10 05 9a ff ff 04 ac", "instruction boundary"),
+        # Malformed switches.
+        (
+            "aa 000000 00000014 00000001 00000000 00000014 03 ac",
+            "low 1 > high 0",
+        ),
+        ("aa 000000 00000014 00000000 00000002", "truncated tableswitch"),
+        ("ab 000000 00000014 ffffffff 03 ac", "negative pair count"),
+        ("ab 000000 00000014 00000005 03 ac", "truncated lookupswitch"),
+    ],
+)
+def test_preflight_rejects_bad_branch_targets(code_hex: str, fragment: str) -> None:
+    # Target validation runs in both modes, with and without attribute keeping.
+    for keep in (False, True):
+        with pytest.raises(patch.RuleError, match=fragment):
+            patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=keep)
+
+
+@pytest.mark.parametrize(
+    ("code_hex", "fragment"),
+    [
+        ("04 10", "truncated instruction"),
+        ("10", "truncated instruction"),
+        ("b2 00", "truncated instruction"),
+        ("b9 00 01 01", "truncated instruction"),
+        ("aa 00 00", "truncated 0xaa"),
+        ("c4", "truncated wide"),
+        ("c4 15 00", "truncated wide"),
+        ("c4 84 00 01 00", "truncated wide"),
+    ],
+)
+def test_preflight_rejects_truncated_instructions(code_hex: str, fragment: str) -> None:
+    with pytest.raises(patch.RuleError, match=fragment):
+        patch.validate_replacement_code(bytes.fromhex(code_hex))
+
+
+@pytest.mark.parametrize(
+    ("opcode_hex", "label"),
+    [
+        ("fe", "0xfe"),
+        ("ff", "0xff"),
+        ("ca", "0xca"),
+        ("cb", "0xcb"),
+        ("fd", "0xfd"),
+    ],
+)
+def test_preflight_rejects_unknown_or_reserved_opcodes(opcode_hex: str, label: str) -> None:
+    code = bytes.fromhex(f"04 {opcode_hex}")
+    for keep in (False, True):
+        with pytest.raises(patch.RuleError) as excinfo:
+            patch.validate_replacement_code(code, keep_code_attributes=keep)
+        message = str(excinfo.value)
+        assert "unknown or reserved opcode" in message
+        assert label in message
+        assert "offset 1" in message
+
+
+@pytest.mark.parametrize("code_hex", ["c4 00", "c4 2a", "c4 ac", "c4 b1"])
+def test_preflight_rejects_invalid_wide_prefix(code_hex: str) -> None:
+    with pytest.raises(patch.RuleError, match="invalid wide prefix"):
+        patch.validate_replacement_code(bytes.fromhex(code_hex))
+
+
+def test_preflight_rejects_empty_code() -> None:
+    with pytest.raises(patch.RuleError, match="must not be empty"):
+        patch.validate_replacement_code(b"")
+
+
+def test_preflight_allows_branchy_with_keep_code_attributes(tmp_path: Path) -> None:
+    code_hex = "03 9a 00 04 04 ac"
+    assert (
+        patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True) is None
+    )
+    rules = _write_rules(
+        tmp_path / "keep.json",
+        [
+            {
+                "id": "keep-branchy",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": code_hex,
+                "max_stack": 1,
+                "max_locals": 1,
+                "keep_code_attributes": True,
+            }
+        ],
+    )
+    _normalized, _meta, load_errors = patch.load_rules(rules)
+    assert load_errors == []
+    out = tmp_path / "keep.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is True
+    assert result["status"] == "applied"
+    assert result["applied_count"] == 1
+    assert result["error_count"] == 0
+    assert result["applied"][0]["patched"]["code_hex"] == "039a000404ac"
+    assert result["patched_jar"] == str(out)
+    assert out.is_file()
+
+
+def test_preflight_branchy_rule_without_keep_is_a_rule_error(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "ifne.json",
+        [
+            {
+                "id": "branchy",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": "03 9a 00 04 04 ac",
+                "max_stack": 1,
+                "max_locals": 1,
+            }
+        ],
+    )
+    normalized, _meta, load_errors = patch.load_rules(rules)
+    assert "error" in normalized[0]
+    assert "0x9a (ifne)" in normalized[0]["error"]
+    assert load_errors == [
+        {"rule": "branchy", "kind": "method_body", "error": normalized[0]["error"]}
+    ]
+    out = tmp_path / "ifne.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is False
+    assert result["status"] == "error"
+    assert result["error_count"] == 1
+    assert result["applied_count"] == 0
+    assert result["changed_classes"] == 0
+    assert result["patched_jar"] is None
+    assert not out.exists()
+
+
+def test_oracle_rules_pass_preflight() -> None:
+    normalized, _meta, load_errors = patch.load_rules(ORACLE_RULES)
+    assert load_errors == []
+    rule = normalized[0]
+    assert rule["replacement"] == b"\x04\xac"
+    assert rule["keep_code_attributes"] is False
+    patch.validate_replacement_code(rule["replacement"])
+
+
 # ── modified UTF-8 ────────────────────────────────────────────────────────
 
 
@@ -231,8 +447,12 @@ def test_oracle_patch_replaces_verify_and_jvm_accepts_it(tmp_path: Path) -> None
     assert result["stage"] == "patch"
     assert result["patch_version"] == patch.PATCH_VERSION
     assert result["ok"] is True
+    assert result["status"] == "applied"
     assert result["error_count"] == 0
     assert result["applied_count"] == 1
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 0
+    assert result["missed"] == []
     assert result["changed_classes"] == 1
     assert result["changed_entries"] == ["sample/License.class"]
     assert result["rules"]["name"] == "plain-license-verify-oracle"
@@ -303,6 +523,9 @@ def test_recorded_original_can_undo_the_patch(tmp_path: Path) -> None:
                 "replacement": original["code_hex"],
                 "max_stack": original["max_stack"],
                 "max_locals": original["max_locals"],
+                # The original body contains an ifeq branch, so pre-flight
+                # refuses it unless Code attributes are kept.
+                "keep_code_attributes": True,
             }
         ],
     )
@@ -411,7 +634,15 @@ def test_string_rule_limit_and_unicode_roundtrip(tmp_path: Path) -> None:
     out = tmp_path / "limit-one.jar"
     result = patch.patch_jar(jar, rules, out)
     assert result["ok"] is True
+    assert result["status"] == "applied"
     assert result["applied_count"] == 1
+    assert result["missed_count"] == 0
+    # The second occurrence was left alone by design: skipped, not missed.
+    assert result["skipped_count"] == 1
+    assert result["skipped"][0]["reason"] == "limit_reached"
+    assert result["skipped"][0]["outcome"] == "skipped"
+    assert result["skipped"][0]["remaining"] == 1
+    assert result["skipped"][0]["limit"] == 1
     assert result["applied"][0]["occurrences"] == 1
     assert result["applied"][0]["class"] == "sample/License"
     with zipfile.ZipFile(out) as zf:
@@ -434,6 +665,9 @@ def test_string_rule_limit_and_unicode_roundtrip(tmp_path: Path) -> None:
     )
     out2 = tmp_path / "limit-two.jar"
     result2 = patch.patch_jar(out, rules2, out2)
+    assert result2["ok"] is True
+    assert result2["missed_count"] == 0
+    assert result2["skipped_count"] == 0
     assert result2["applied"][0]["occurrences"] == 1
     with zipfile.ZipFile(out2) as zf:
         parsed2 = classfile.parse_class(zf.read("sample/License.class"))
@@ -443,7 +677,7 @@ def test_string_rule_limit_and_unicode_roundtrip(tmp_path: Path) -> None:
 # ── matching, skipping, errors ────────────────────────────────────────────
 
 
-def test_pattern_mismatch_and_missing_targets_are_skipped(tmp_path: Path) -> None:
+def test_pattern_mismatch_and_missing_targets_are_missed(tmp_path: Path) -> None:
     rules = _write_rules(
         tmp_path / "skips.json",
         [
@@ -483,8 +717,13 @@ def test_pattern_mismatch_and_missing_targets_are_skipped(tmp_path: Path) -> Non
     )
     out = tmp_path / "none.jar"
     result = patch.patch_jar(PLAIN_JAR, rules, out)
-    assert result["ok"] is True
+    # Nothing applied because every target was wrong: not a success.
+    assert result["ok"] is False
+    assert result["status"] == "missed"
     assert result["applied_count"] == 0
+    assert result["missed_count"] == 4
+    assert result["skipped_count"] == 0
+    assert result["error_count"] == 0
     assert result["changed_classes"] == 0
     assert result["patched_jar"] is None
     assert result["patched_sha256"] is None
@@ -496,9 +735,271 @@ def test_pattern_mismatch_and_missing_targets_are_skipped(tmp_path: Path) -> Non
         "pattern_mismatch",
         "no_match",
     ]
+    assert [s["outcome"] for s in result["skipped"]] == ["missed"] * 4
+    assert [m["rule"] for m in result["missed"]] == [
+        "no-class",
+        "no-method",
+        "wrong-pattern",
+        "no-string",
+    ]
     mismatch = result["skipped"][2]
     assert mismatch["actual"]["code_hex"] == VERIFY_HEX
     assert mismatch["expected"]["code_hex"] == "00"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {
+            "id": "miss-class",
+            "kind": "method_body",
+            "class": "sample/Missing",
+            "method": "verify",
+            "descriptor": "()Z",
+            "replacement": "04ac",
+        },
+        {
+            "id": "miss-entry",
+            "kind": "method_body",
+            "class": "sample/License",
+            "entry": "sample/DoesNotExist.class",
+            "method": "verify",
+            "descriptor": "()Z",
+            "replacement": "04ac",
+        },
+        {
+            "id": "miss-method",
+            "kind": "method_body",
+            "class": "sample/License",
+            "method": "nope",
+            "descriptor": "()Z",
+            "replacement": "04ac",
+        },
+        {
+            "id": "miss-descriptor",
+            "kind": "method_body",
+            "class": "sample/License",
+            "method": "verify",
+            "descriptor": "()I",
+            "replacement": "04ac",
+        },
+        {
+            "id": "miss-pattern",
+            "kind": "method_body",
+            "class": "sample/License",
+            "method": "verify",
+            "descriptor": "()Z",
+            "pattern": "2a b4 00 09",
+            "replacement": "04ac",
+        },
+        {
+            "id": "miss-string",
+            "kind": "string_constant",
+            "class": "sample/License",
+            "from": "not in class",
+            "to": "whatever",
+        },
+    ],
+)
+def test_single_miss_is_ok_false(tmp_path: Path, rule: dict[str, Any]) -> None:
+    rules = _write_rules(tmp_path / f"{rule['id']}.json", [rule])
+    out = tmp_path / f"{rule['id']}.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is False, rule["id"]
+    assert result["status"] == "missed"
+    assert result["applied_count"] == 0
+    assert result["missed_count"] == 1
+    assert result["skipped_count"] == 0
+    assert result["error_count"] == 0
+    assert result["missed"][0]["rule"] == rule["id"]
+    assert result["missed"][0]["outcome"] == "missed"
+    assert result["changed_classes"] == 0
+    assert result["patched_jar"] is None
+    assert not out.exists()
+
+
+def test_zero_rules_is_empty_not_ok(tmp_path: Path) -> None:
+    rules = _write_rules(tmp_path / "empty.json", [])
+    out = tmp_path / "empty.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is False
+    assert result["status"] == "empty"
+    assert result["rules"]["count"] == 0
+    assert result["applied_count"] == 0
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 0
+    assert result["error_count"] == 0
+    assert result["changed_classes"] == 0
+    assert result["patched_jar"] is None
+    assert not out.exists()
+
+
+def test_optional_rule_miss_is_skipped_by_design(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "optional.json",
+        [
+            {
+                "id": "optional-absent",
+                "kind": "method_body",
+                "class": "sample/Missing",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": "04ac",
+                "optional": True,
+            },
+            {
+                "id": "optional-pattern",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "verify",
+                "descriptor": "()Z",
+                "pattern": "00",
+                "replacement": "04ac",
+                "optional": True,
+            },
+        ],
+    )
+    out = tmp_path / "optional.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is True
+    assert result["status"] == "noop"
+    assert result["applied_count"] == 0
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 2
+    assert result["missed"] == []
+    assert [s["outcome"] for s in result["skipped"]] == ["skipped", "skipped"]
+    assert [s["reason"] for s in result["skipped"]] == ["class_not_found", "pattern_mismatch"]
+    assert result["changed_classes"] == 0
+    assert result["patched_jar"] is None
+    assert not out.exists()
+
+
+def test_string_from_equals_to_is_skipped_by_design(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "nochange.json",
+        [
+            {
+                "id": "same-text",
+                "kind": "string_constant",
+                "class": "sample.License",
+                "from": "unlicensed copy",
+                "to": "unlicensed copy",
+            }
+        ],
+    )
+    out = tmp_path / "nochange.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is True
+    assert result["status"] == "noop"
+    assert result["applied_count"] == 0
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 1
+    assert result["skipped"][0]["reason"] == "no_change"
+    assert result["skipped"][0]["outcome"] == "skipped"
+    assert not out.exists()
+
+
+def test_mixed_applied_and_missed_writes_applied_subset_but_not_ok(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "mixed-outcomes.json",
+        [
+            {
+                "id": "applies",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": "04ac",
+                "max_stack": 1,
+                "max_locals": 1,
+            },
+            {
+                "id": "misses",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "nope",
+                "descriptor": "()Z",
+                "replacement": "04ac",
+            },
+        ],
+    )
+    out = tmp_path / "mixed.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is False
+    assert result["status"] == "missed"
+    assert result["applied_count"] == 1
+    assert result["missed_count"] == 1
+    assert result["skipped_count"] == 0
+    assert result["error_count"] == 0
+    assert result["applied"][0]["rule"] == "applies"
+    assert result["missed"][0]["rule"] == "misses"
+    assert result["missed"][0]["reason"] == "method_not_found"
+    # The applied subset is still written so the caller can inspect or use it.
+    assert result["changed_classes"] == 1
+    assert result["changed_entries"] == ["sample/License.class"]
+    assert result["patched_jar"] == str(out)
+    assert out.is_file()
+    assert result["patched_sha256"] == patch.sha256_file(out)
+
+
+def test_mixed_applied_and_skipped_by_design_is_ok(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "mixed-skip.json",
+        [
+            {
+                "id": "applies",
+                "kind": "method_body",
+                "class": "sample/License",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": "04ac",
+                "max_stack": 1,
+                "max_locals": 1,
+            },
+            {
+                "id": "optional-miss",
+                "kind": "method_body",
+                "class": "sample/Missing",
+                "method": "verify",
+                "descriptor": "()Z",
+                "replacement": "04ac",
+                "optional": True,
+            },
+        ],
+    )
+    out = tmp_path / "mixed-skip.jar"
+    result = patch.patch_jar(PLAIN_JAR, rules, out)
+    assert result["ok"] is True
+    assert result["status"] == "applied"
+    assert result["applied_count"] == 1
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 1
+    assert len(result["skipped"]) == result["missed_count"] + result["skipped_count"]
+    assert out.is_file()
+
+
+def test_invalid_optional_flag_is_a_rule_error(tmp_path: Path) -> None:
+    rules = _write_rules(
+        tmp_path / "bad-optional.json",
+        [
+            {
+                "id": "bad-optional",
+                "kind": "string_constant",
+                "from": "a",
+                "to": "b",
+                "optional": "yes",
+            }
+        ],
+    )
+    normalized, _meta, load_errors = patch.load_rules(rules)
+    assert normalized[0]["error"] == "optional must be a boolean"
+    assert load_errors == [
+        {
+            "rule": "bad-optional",
+            "kind": "string_constant",
+            "error": "optional must be a boolean",
+        }
+    ]
 
 
 def test_invalid_rules_report_errors_without_losing_valid_rules(tmp_path: Path) -> None:
@@ -542,10 +1043,21 @@ def test_invalid_rules_report_errors_without_losing_valid_rules(tmp_path: Path) 
     out = tmp_path / "mixed.jar"
     result = patch.patch_jar(PLAIN_JAR, rules, out)
     assert result["ok"] is False
+    assert result["status"] == "error"
     assert result["error_count"] == 4
     assert result["rules"]["count"] == 5
     assert result["applied_count"] == 1
+    assert result["missed_count"] == 0
+    assert result["skipped_count"] == 0
     assert result["applied"][0]["rule"] == "good"
+    _normalized, _meta, load_errors = patch.load_rules(rules)
+    assert [e["rule"] for e in load_errors] == [
+        "bad-kind",
+        "bad-hex",
+        "missing-descriptor",
+        "good",
+    ]
+    assert result["errors"] == load_errors
     assert result["changed_classes"] == 1
     assert out.is_file()
     failed_ids = [e["rule"] for e in result["errors"]]

@@ -9,17 +9,75 @@ Rules are JSON. Two rule kinds are supported:
     current body exactly), optional `max_stack`/`max_locals` (defaults preserve
     the originals), optional `keep_code_attributes` (default false; stale
     StackMapTable/LineNumberTable/LocalVariableTable are dropped because their
-    offsets describe the old code).
+    offsets describe the old code), optional `optional` (default false; see
+    outcome semantics below).
+
+    `replacement` is validated when the rule is loaded (see
+    `validate_replacement_code`). The bytes are decoded as JVM instructions;
+    a truncated instruction, an unknown/reserved opcode (0xCA-0xFF), an invalid
+    `wide` prefix, a malformed `tableswitch`/`lookupswitch`, or a branch target
+    that is out of bounds or does not land on an instruction boundary makes the
+    rule malformed (`RuleError` -> `errors`/`load_errors`). Control-flow
+    instructions (`if*` 0x99-0xA6, `ifnull`/`ifnonnull` 0xC6/0xC7, `goto` 0xA7,
+    `jsr` 0xA8, `ret` 0xA9, `tableswitch` 0xAA, `lookupswitch` 0xAB, `goto_w`
+    0xC8, `jsr_w` 0xC9) are rejected unless `keep_code_attributes` is true,
+    because this engine does not generate a StackMapTable: a branchy body with
+    the old attribute table dropped fails JVM verification (`-Xverify:all`).
+    With `keep_code_attributes: true` branchy bodies are allowed (the existing
+    Code sub-attributes are preserved as-is), but instruction decoding and
+    branch targets are still validated. `athrow`, `invoke*`, field access,
+    `new`, `ldc*`, `wide`, and the return instructions are not control-flow
+    branches and are always allowed.
 
 `string_constant`
     Repoints matching CONSTANT_String entries at a fresh CONSTANT_Utf8 holding
     the replacement text, so other constant-pool users of the old Utf8 are
     untouched. Fields: `from`, `to`, optional `class`, optional `entry`
-    (exact jar entry path), optional `limit` (max rewrites per class).
+    (exact jar entry path), optional `limit` (max rewrites per class), optional
+    `optional` (default false).
 
 Every applied rule records what it replaced (original code bytes, limits and
 class hash, or original string value and constant-pool indices) alongside the
 patched values in the stage result.
+
+Outcome semantics
+-----------------
+Each rule ends in exactly one outcome:
+
+`applied`
+    The rule matched and changed bytes. Recorded in `applied`.
+
+`skipped` (by design)
+    The rule was deliberately not applied: `from == to` (`no_change`), extra
+    occurrences beyond a `limit` (`limit_reached`), or a miss on a rule marked
+    `"optional": true`. Recorded in `skipped` with `"outcome": "skipped"`.
+
+`missed`
+    The rule targeted a class, entry, method, string or `pattern` that did not
+    exist or did not match (`class_not_found`, `method_not_found`, `no_code`,
+    `pattern_mismatch`, `no_match`) and was not marked optional. Recorded in
+    `skipped` with `"outcome": "missed"` and, for convenience, in `missed`.
+
+`error`
+    The rule was malformed, duplicated, its replacement bytecode failed the
+    pre-flight bytecode validation, or its class could not be parsed.
+    Recorded in `errors`.
+
+The legacy `skipped` list keeps every non-applied rule record (rule info and
+`reason`); each carries `outcome`. Counts: `applied_count`, `missed_count`
+(records with outcome "missed"), `skipped_count` (records with outcome
+"skipped"), `error_count`. Invariants: `len(missed) == missed_count`,
+`len(skipped) == missed_count + skipped_count`.
+
+`status` is one of `error`, `missed`, `empty`, `noop`, `applied` (first match
+wins). `ok` is true only when the patching pipeline succeeded with no missed
+and no errored rules and the document was not empty — that is, `status` is
+`applied` (all rules applied or skipped by design) or `noop` (every rule
+skipped by design). A rules document with zero rules is `status: "empty"` and
+`ok: false`. When any rule applied and another missed, `ok` is false, `status`
+is `"missed"`, and the patched jar containing only the applied subset is still
+written and reported in `patched_jar`. The CLI still exits 0 with the JSON
+result in all of these cases; `ok: false` is a stage outcome, not a crash.
 """
 
 from __future__ import annotations
@@ -63,6 +121,242 @@ PATCH_VERSION = "1"
 
 class RuleError(ValueError):
     """A single rule is malformed."""
+
+
+# ── bytecode pre-flight validation ────────────────────────────────────────
+
+# Control-flow opcodes: conditional/unconditional branches, switches, and the
+# legacy subroutine instructions. These define extra entry points in the Code
+# attribute and (except for jsr/ret, which are legacy) require StackMapTable
+# frames at their targets on class file version >= 50. This engine never
+# generates frames, so a body using one is only safe when the original Code
+# sub-attributes are preserved (`keep_code_attributes: true`).
+_BRANCH_OPCODES: dict[int, str] = {
+    0x99: "ifeq",
+    0x9A: "ifne",
+    0x9B: "iflt",
+    0x9C: "ifge",
+    0x9D: "ifgt",
+    0x9E: "ifle",
+    0x9F: "if_icmpeq",
+    0xA0: "if_icmpne",
+    0xA1: "if_icmplt",
+    0xA2: "if_icmpge",
+    0xA3: "if_icmpgt",
+    0xA4: "if_icmple",
+    0xA5: "if_acmpeq",
+    0xA6: "if_acmpne",
+    0xA7: "goto",
+    0xA8: "jsr",
+    0xA9: "ret",
+    0xAA: "tableswitch",
+    0xAB: "lookupswitch",
+    0xC6: "ifnull",
+    0xC7: "ifnonnull",
+    0xC8: "goto_w",
+    0xC9: "jsr_w",
+}
+
+_BRANCH16_OPS = frozenset(range(0x99, 0xA9))  # signed 16-bit branch offset
+_BRANCH32_OPS = frozenset({0xC8, 0xC9})  # signed 32-bit branch offset
+_WIDE_INDEX_OPS = frozenset(range(0x15, 0x1A)) | frozenset(range(0x36, 0x3B))
+_WIDE_IINC = 0x84
+
+
+def _build_fixed_lengths() -> bytes:
+    """Bytes table: opcode -> instruction length; 0 marks variable/unsupported."""
+    lengths = bytearray(256)
+    for op in range(0xCA):
+        lengths[op] = 1
+    lengths[0x10] = 2  # bipush
+    lengths[0x12] = 2  # ldc
+    for op in range(0x15, 0x1A):  # iload..aload (u1 index)
+        lengths[op] = 2
+    for op in range(0x36, 0x3B):  # istore..astore (u1 index)
+        lengths[op] = 2
+    lengths[0xA9] = 2  # ret (u1 index)
+    lengths[0xBC] = 2  # newarray
+    for op in (0x11, 0x13, 0x14, 0x84, 0xBB, 0xBD, 0xC0, 0xC1, 0xC6, 0xC7):
+        lengths[op] = 3  # sipush, ldc_w, ldc2_w, iinc, new, anewarray, checkcast, ...
+    for op in range(0x99, 0xA9):  # if*, goto, jsr (s2 offset)
+        lengths[op] = 3
+    for op in range(0xB2, 0xB9):  # getstatic..putfield, invokevirtual..invokestatic
+        lengths[op] = 3
+    lengths[0xC5] = 4  # multianewarray
+    lengths[0xB9] = 5  # invokeinterface
+    lengths[0xBA] = 5  # invokedynamic
+    lengths[0xC8] = 5  # goto_w
+    lengths[0xC9] = 5  # jsr_w
+    lengths[0xAA] = 0  # tableswitch: variable
+    lengths[0xAB] = 0  # lookupswitch: variable
+    lengths[0xC4] = 0  # wide: variable prefix
+    for op in range(0xCA, 0x100):  # breakpoint/impdep/unused: not valid code
+        lengths[op] = 0
+    return bytes(lengths)
+
+
+_FIXED_LENGTHS = _build_fixed_lengths()
+
+
+@dataclass(frozen=True)
+class _Insn:
+    offset: int
+    opcode: int
+    length: int
+    targets: tuple[int, ...] = ()
+
+
+def _opcode_label(opcode: int) -> str:
+    name = _BRANCH_OPCODES.get(opcode)
+    if name is None:
+        return f"0x{opcode:02x}"
+    return f"0x{opcode:02x} ({name})"
+
+
+def _s4(code: bytes, pos: int) -> int:
+    return int.from_bytes(code[pos : pos + 4], "big", signed=True)
+
+
+def _decode_code(code: bytes) -> list[_Insn]:
+    """Decode `code` linearly into instructions, raising RuleError on bad bytes."""
+    size = len(code)
+    if size == 0:
+        raise RuleError("replacement code must not be empty")
+    insns: list[_Insn] = []
+    offset = 0
+    while offset < size:
+        opcode = code[offset]
+        if opcode == 0xAA or opcode == 0xAB:
+            # tableswitch / lookupswitch: padding aligns the operands to a
+            # 4-byte boundary relative to the start of the code array.
+            pad = (4 - ((offset + 1) % 4)) % 4
+            pos = offset + 1 + pad
+            if pos + 8 > size:
+                raise RuleError(
+                    f"truncated {_opcode_label(opcode)} at offset {offset}: "
+                    f"needs at least {pos + 8 - offset} bytes, {size - offset} available"
+                )
+            default_delta = _s4(code, pos)
+            if opcode == 0xAA:
+                low = _s4(code, pos + 4)
+                high = _s4(code, pos + 8)
+                if low > high:
+                    raise RuleError(
+                        f"invalid tableswitch at offset {offset}: low {low} > high {high}"
+                    )
+                count = high - low + 1
+                need = 12 + 4 * count
+                if pos + need > size:
+                    raise RuleError(
+                        f"truncated tableswitch at offset {offset}: needs {pos + need - offset} "
+                        f"bytes, {size - offset} available"
+                    )
+                targets = [offset + default_delta]
+                for index in range(count):
+                    targets.append(offset + _s4(code, pos + 12 + 4 * index))
+                length = pos + need - offset
+            else:
+                npairs = _s4(code, pos + 4)
+                if npairs < 0:
+                    raise RuleError(
+                        f"invalid lookupswitch at offset {offset}: negative pair count {npairs}"
+                    )
+                need = 8 + 8 * npairs
+                if pos + need > size:
+                    raise RuleError(
+                        f"truncated lookupswitch at offset {offset}: needs {pos + need - offset} "
+                        f"bytes, {size - offset} available"
+                    )
+                targets = [offset + default_delta]
+                for index in range(npairs):
+                    targets.append(offset + _s4(code, pos + 8 + 8 * index + 4))
+                length = pos + need - offset
+            insns.append(_Insn(offset, opcode, length, tuple(targets)))
+            offset += length
+            continue
+        if opcode == 0xC4:
+            # wide prefix: widens a load/store index (4 bytes total) or iinc
+            # (6 bytes total); any other sub-opcode is malformed.
+            if offset + 2 > size:
+                raise RuleError(
+                    f"truncated wide instruction at offset {offset}: "
+                    f"needs at least 2 bytes, {size - offset} available"
+                )
+            sub = code[offset + 1]
+            if sub == _WIDE_IINC:
+                length = 6
+            elif sub in _WIDE_INDEX_OPS:
+                length = 4
+            else:
+                raise RuleError(
+                    f"invalid wide prefix at offset {offset}: 0x{sub:02x} is not a "
+                    "load/store or iinc opcode"
+                )
+            if offset + length > size:
+                raise RuleError(
+                    f"truncated wide instruction at offset {offset}: needs {length} bytes, "
+                    f"{size - offset} available"
+                )
+            insns.append(_Insn(offset, opcode, length))
+            offset += length
+            continue
+        length = _FIXED_LENGTHS[opcode]
+        if length == 0:
+            raise RuleError(f"unknown or reserved opcode 0x{opcode:02x} at offset {offset}")
+        if offset + length > size:
+            raise RuleError(
+                f"truncated instruction {_opcode_label(opcode)} at offset {offset}: "
+                f"needs {length} bytes, {size - offset} available"
+            )
+        targets: tuple[int, ...] = ()
+        if opcode in _BRANCH16_OPS:
+            delta = int.from_bytes(code[offset + 1 : offset + 3], "big", signed=True)
+            targets = (offset + delta,)
+        elif opcode in _BRANCH32_OPS:
+            delta = _s4(code, offset + 1)
+            targets = (offset + delta,)
+        insns.append(_Insn(offset, opcode, length, targets))
+        offset += length
+    return insns
+
+
+def validate_replacement_code(code: bytes, *, keep_code_attributes: bool = False) -> None:
+    """Validate `method_body` replacement bytecode before the class is written.
+
+    Decodes every instruction, verifies branch/switch targets land on an
+    instruction boundary inside the code array, then (unless
+    `keep_code_attributes` is true) rejects control-flow instructions, because
+    this engine drops the StackMapTable on replacement and cannot generate
+    frames for new branch targets. Raises `RuleError` (a `ValueError`) with the
+    offending opcode and offset; returns None when the code is usable.
+    """
+    insns = _decode_code(code)
+    size = len(code)
+    boundaries = {insn.offset for insn in insns}
+    for insn in insns:
+        for target in insn.targets:
+            if target < 0 or target >= size:
+                raise RuleError(
+                    f"branch target {target} of {_opcode_label(insn.opcode)} at offset "
+                    f"{insn.offset} is outside the code bounds [0, {size})"
+                )
+            if target not in boundaries:
+                raise RuleError(
+                    f"branch target {target} of {_opcode_label(insn.opcode)} at offset "
+                    f"{insn.offset} does not land on an instruction boundary"
+                )
+    if keep_code_attributes:
+        return
+    for insn in insns:
+        if insn.opcode in _BRANCH_OPCODES:
+            raise RuleError(
+                f"replacement contains control-flow instruction "
+                f"{_opcode_label(insn.opcode)} at offset {insn.offset}: StackMapTable "
+                "generation is unsupported, so a branchy/switch/jsr/ret body whose old "
+                "Code attributes were dropped fails JVM verification (-Xverify:all); "
+                "use straight-line bytecode, or set keep_code_attributes: true (existing "
+                "Code sub-attributes are preserved unchanged)"
+            )
 
 
 # ── modified UTF-8 ────────────────────────────────────────────────────────
@@ -475,6 +769,9 @@ def _normalize_rule(raw: Any, rid: str) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise RuleError("rule must be a JSON object")
     kind = raw.get("kind")
+    optional = raw.get("optional", False)
+    if not isinstance(optional, bool):
+        raise RuleError("optional must be a boolean")
     if kind == "method_body":
         cls_name = _normalize_class_name(raw.get("class"), "class")
         method = raw.get("method")
@@ -491,6 +788,7 @@ def _normalize_rule(raw: Any, rid: str) -> dict[str, Any]:
         keep = raw.get("keep_code_attributes", False)
         if not isinstance(keep, bool):
             raise RuleError("keep_code_attributes must be a boolean")
+        validate_replacement_code(replacement, keep_code_attributes=keep)
         entry = raw.get("entry")
         if entry is not None and (not isinstance(entry, str) or not entry):
             raise RuleError("entry must be a non-empty string")
@@ -506,6 +804,7 @@ def _normalize_rule(raw: Any, rid: str) -> dict[str, Any]:
             "max_stack": max_stack,
             "max_locals": max_locals,
             "keep_code_attributes": keep,
+            "optional": optional,
         }
     if kind == "string_constant":
         if "from" not in raw or not isinstance(raw.get("from"), str):
@@ -534,6 +833,7 @@ def _normalize_rule(raw: Any, rid: str) -> dict[str, Any]:
             "from": from_text,
             "to": to_text,
             "limit": limit,
+            "optional": optional,
         }
     raise RuleError(f"unknown kind {kind!r}")
 
@@ -544,8 +844,10 @@ def load_rules(
     """Read and validate a rules document.
 
     Returns (normalized_rules, metadata, load_errors). Malformed individual
-    rules stay in the list as `{"id", "kind", "error"}` so the engine can
-    report them without losing the valid rules around them.
+    rules (and duplicate ids) stay in the normalized list as
+    `{"id", "kind", "error"}` so the engine can report them without losing the
+    valid rules around them; the same failures are returned in `load_errors`
+    as `{"rule", "kind", "error"}` in document order.
     """
     doc = read_json(path, default=None)
     if doc is None:
@@ -577,12 +879,14 @@ def load_rules(
         if rid in seen:
             message = f"duplicate rule id {rid!r}"
             normalized.append({"id": rid, "kind": kind, "error": message})
+            load_errors.append({"rule": rid, "kind": kind, "error": message})
             continue
         seen.add(rid)
         try:
             normalized.append(_normalize_rule(raw, rid))
         except RuleError as exc:
             normalized.append({"id": rid, "kind": kind, "error": str(exc)})
+            load_errors.append({"rule": rid, "kind": kind, "error": str(exc)})
     return normalized, meta, load_errors
 
 
@@ -671,7 +975,7 @@ def patch_jar(
         raise FileNotFoundError(f"jar not found: {jar}")
     if not rules_path.is_file():
         raise FileNotFoundError(f"rules file not found: {rules_path}")
-    rules, meta, _ = load_rules(rules_path)
+    rules, meta, load_errors = load_rules(rules_path)
     jar_sha = sha256_file(jar)
     rules_sha = sha256_file(rules_path)
     if output_path is None:
@@ -688,8 +992,25 @@ def patch_jar(
     parsed: dict[int, _ClassFile] = {}
     dirty: set[int] = set()
     applied: list[dict[str, Any]] = []
+    # Non-applied rule records, each tagged with "outcome": "missed" | "skipped".
     skipped: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = list(load_errors)
+
+    def record_outcome(
+        rule: dict[str, Any], reason: str, *, miss: bool = True, **context: Any
+    ) -> None:
+        # A miss on an optional rule is skipped by design, not a failure.
+        outcome = "skipped" if rule.get("optional") else "missed"
+        if not miss:
+            outcome = "skipped"
+        entry: dict[str, Any] = {
+            "rule": rule["id"],
+            "kind": rule["kind"],
+            "reason": reason,
+            "outcome": outcome,
+        }
+        entry.update(context)
+        skipped.append(entry)
 
     def parse_entry(index: int) -> _ClassFile:
         cls = parsed.get(index)
@@ -704,7 +1025,7 @@ def patch_jar(
     for rule in rules:
         rid = rule["id"]
         if "error" in rule:
-            errors.append({"rule": rid, "kind": rule.get("kind"), "error": rule["error"]})
+            # Already recorded in errors via load_errors, in document order.
             continue
         kind = rule["kind"]
 
@@ -715,14 +1036,10 @@ def patch_jar(
                 if _entry_matches(infos[i].filename, rule["class"], rule.get("entry"))
             ]
             if not targets:
-                skipped.append(
-                    {
-                        "rule": rid,
-                        "kind": kind,
-                        "reason": "class_not_found",
-                        "class": rule["class"],
-                        "entry": rule.get("entry"),
-                    }
+                record_outcome(
+                    rule,
+                    "class_not_found",
+                    **{"class": rule["class"], "entry": rule.get("entry")},
                 )
                 continue
             for index in targets:
@@ -757,16 +1074,15 @@ def patch_jar(
                     if name == rule["method"] and desc == rule["descriptor"]:
                         hits.append(method_index)
                 if not hits:
-                    skipped.append(
-                        {
-                            "rule": rid,
-                            "kind": kind,
-                            "reason": "method_not_found",
+                    record_outcome(
+                        rule,
+                        "method_not_found",
+                        **{
                             "class": rule["class"],
                             "entry": entry_name,
                             "method": rule["method"],
                             "descriptor": rule["descriptor"],
-                        }
+                        },
                     )
                     continue
                 if len(hits) > 1:
@@ -782,25 +1098,23 @@ def patch_jar(
                 method = cls.methods[hits[0]]
                 code_attr = next((a for a in method.attrs if isinstance(a, _CodeAttr)), None)
                 if code_attr is None:
-                    skipped.append(
-                        {
-                            "rule": rid,
-                            "kind": kind,
-                            "reason": "no_code",
+                    record_outcome(
+                        rule,
+                        "no_code",
+                        **{
                             "class": rule["class"],
                             "entry": entry_name,
                             "method": rule["method"],
                             "descriptor": rule["descriptor"],
-                        }
+                        },
                     )
                     continue
                 old_code = code_attr.code
                 if rule["pattern"] is not None and old_code != rule["pattern"]:
-                    skipped.append(
-                        {
-                            "rule": rid,
-                            "kind": kind,
-                            "reason": "pattern_mismatch",
+                    record_outcome(
+                        rule,
+                        "pattern_mismatch",
+                        **{
                             "class": rule["class"],
                             "entry": entry_name,
                             "method": rule["method"],
@@ -814,7 +1128,7 @@ def patch_jar(
                                 "code_len": len(old_code),
                                 "sha256": hashlib.sha256(old_code).hexdigest(),
                             },
-                        }
+                        },
                     )
                     continue
                 old_max_stack = code_attr.max_stack
@@ -870,25 +1184,18 @@ def patch_jar(
                 if _entry_matches(infos[i].filename, rule["class"], rule.get("entry"))
             ]
             if not targets:
-                skipped.append(
-                    {
-                        "rule": rid,
-                        "kind": kind,
-                        "reason": "class_not_found",
-                        "class": rule["class"],
-                        "entry": rule.get("entry"),
-                    }
+                record_outcome(
+                    rule,
+                    "class_not_found",
+                    **{"class": rule["class"], "entry": rule.get("entry")},
                 )
                 continue
             if rule["from"] == rule["to"]:
-                skipped.append(
-                    {
-                        "rule": rid,
-                        "kind": kind,
-                        "reason": "no_change",
-                        "from": rule["from"],
-                        "to": rule["to"],
-                    }
+                record_outcome(
+                    rule,
+                    "no_change",
+                    miss=False,
+                    **{"from": rule["from"], "to": rule["to"]},
                 )
                 continue
             any_change = False
@@ -919,8 +1226,24 @@ def patch_jar(
                     if value == rule["from"]:
                         matching.append(cp_index)
                 limit = rule.get("limit")
-                if limit is not None:
+                leftover = 0
+                if limit is not None and len(matching) > limit:
+                    leftover = len(matching) - limit
                     matching = matching[:limit]
+                if leftover:
+                    # Occurrences deliberately left alone by the rule's limit.
+                    record_outcome(
+                        rule,
+                        "limit_reached",
+                        miss=False,
+                        **{
+                            "class": _entry_class_name(entry_name) or entry_name,
+                            "entry": entry_name,
+                            "from": rule["from"],
+                            "remaining": leftover,
+                            "limit": limit,
+                        },
+                    )
                 if not matching:
                     continue
                 any_change = True
@@ -950,15 +1273,14 @@ def patch_jar(
                     }
                 )
             if not any_change:
-                skipped.append(
-                    {
-                        "rule": rid,
-                        "kind": kind,
-                        "reason": "no_match",
+                record_outcome(
+                    rule,
+                    "no_match",
+                    **{
                         "class": rule["class"],
                         "entry": rule.get("entry"),
                         "from": rule["from"],
-                    }
+                    },
                 )
             continue
 
@@ -977,7 +1299,19 @@ def patch_jar(
         patched_jar = str(output_path)
         patched_sha256 = sha256_file(output_path)
 
-    ok = not errors
+    missed = [record for record in skipped if record["outcome"] == "missed"]
+    skipped_by_design = [record for record in skipped if record["outcome"] == "skipped"]
+    if errors:
+        status = "error"
+    elif missed:
+        status = "missed"
+    elif not applied and not skipped_by_design:
+        status = "empty"
+    elif not applied:
+        status = "noop"
+    else:
+        status = "applied"
+    ok = status in ("applied", "noop")
     return {
         "stage": "patch",
         "patch_version": PATCH_VERSION,
@@ -990,11 +1324,14 @@ def patch_jar(
             "name": meta.get("name"),
             "count": len(rules),
         },
+        "status": status,
         "applied": applied,
+        "missed": missed,
         "skipped": skipped,
         "errors": errors,
         "applied_count": len(applied),
-        "skipped_count": len(skipped),
+        "missed_count": len(missed),
+        "skipped_count": len(skipped_by_design),
         "error_count": len(errors),
         "changed_classes": len(changed),
         "changed_entries": [infos[i].filename for i in sorted(changed)],

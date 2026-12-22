@@ -228,8 +228,9 @@ cache, run, unpack_deobf, patch, mcp, autoupdate, rust_exe). Overall grade is th
 | `test_updater.py` | Ed25519 manifest, staging, rollback |
 | `test_verify.py` | diagnostic classification and summary |
 
-Last run on 2026-12-22: `python -m pytest xtrax/tests -q` -> **114 passed in 11.52s**
-(other builders are adding tests concurrently; re-run to get the current count).
+Last run on 2026-12-22: `python -m pytest xtrax/tests -q` -> **145 passed in 38.48s**
+(count rose from 114 to 145 during the same day as parallel builders added tests; re-run to
+get the current number).
 
 ---
 

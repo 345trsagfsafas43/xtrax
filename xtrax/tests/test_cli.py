@@ -9,6 +9,8 @@ from pathlib import Path
 
 XTRAX = Path(__file__).resolve().parent.parent
 ENTRY = XTRAX / "xtrax.py"
+PLAIN_JAR = XTRAX.parent / "corpus" / "plain" / "sample.jar"
+ORACLE_RULES = XTRAX.parent / "corpus" / "configs" / "patch-plain.json"
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -61,3 +63,38 @@ def test_global_flags_before_subcommand() -> None:
     proc = _run("--verbose", "info")
     assert proc.returncode == 0
     assert json.loads(proc.stdout)["stage"] == "info"
+
+
+def test_run_without_rules_reports_scan_unpack_decompile() -> None:
+    """run JSON keeps the legacy keys, adds unpack, and omits patch when no --rules is passed."""
+    proc = _run("run", str(PLAIN_JAR))
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["stage"] == "run"
+    assert payload["stages"] == ["scan", "unpack", "decompile"]
+    assert payload["unpack"]["stage"] == "unpack"
+    assert "patch" not in payload
+    for key in ("jar", "sha256", "fingerprint", "decompile", "artifacts", "seconds"):
+        assert key in payload
+
+
+def test_run_with_rules_applies_patch_and_reports_it() -> None:
+    proc = _run("run", str(PLAIN_JAR), "--rules", str(ORACLE_RULES))
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["stage"] == "run"
+    assert payload["stages"] == ["scan", "unpack", "patch", "decompile"]
+    assert payload["unpack"]["stage"] == "unpack"
+    patch = payload["patch"]
+    assert patch["stage"] == "patch"
+    assert patch["ok"] is True
+    assert patch["changed_entries"] == ["sample/License.class"]
+    patched = Path(patch["patched_jar"])
+    assert patched.is_file()
+    assert str(patched).startswith(payload["artifacts"]["work_dir"])
+
+
+def test_run_help_advertises_rules_flag() -> None:
+    proc = _run("run", "--help")
+    assert proc.returncode == 0
+    assert "--rules" in proc.stdout
