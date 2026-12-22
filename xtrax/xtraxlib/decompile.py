@@ -12,13 +12,14 @@ costs one directory stat.
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import shutil
 import time
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from . import paths, verify
+from . import normalize, paths, progress, verify
 from .cache import StageCache
 from .util import (
     ensure_dir,
@@ -29,6 +30,10 @@ from .util import (
     sha256_json,
     write_json,
 )
+
+# Bump when the cached per-engine artifact changes shape: older slots are
+# ignored and rerun rather than trusted with a different verify schema.
+PIPELINE_VERSION = 2
 
 ENGINES: tuple[str, ...] = ("vineflower", "cfr", "procyon", "jadx")
 
@@ -161,6 +166,92 @@ def index_sources(src_dir: Path) -> dict[str, Path]:
     return out
 
 
+LOADED_FROM_RE = re.compile(r"JADX INFO: loaded from:\s*.+:([^\s:]+)\.class")
+
+
+def loaded_from_key(path: Path) -> Optional[str]:
+    """Original jar class key recorded in a jadx-renamed source header."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")[:65536]
+    except OSError:
+        return None
+    match = LOADED_FROM_RE.search(text)
+    return match.group(1) if match else None
+
+
+def jar_raw_index(raw_src: Path, jar_keys: set[str]) -> dict[str, str]:
+    """Map jar class key -> raw engine class key.
+
+    Exact keys win (vineflower/cfr/procyon emit jar keys as paths). jadx
+    renames paths and records the original key in a ``loaded from`` comment.
+    An inner-class file with no jar entry folds onto its outer class.
+    """
+    out: dict[str, str] = {}
+    for raw_key, path in index_sources(raw_src).items():
+        orig = loaded_from_key(path) or raw_key
+        if orig in jar_keys:
+            out.setdefault(orig, raw_key)
+            continue
+        folded = fold_inner_key(orig)
+        if folded != orig and folded in jar_keys:
+            out.setdefault(folded, raw_key)
+    return out
+
+
+def normalized_index(
+    raw_src: Path, norm_src: Path, map_doc: dict[str, Any], jar_keys: set[str]
+) -> dict[str, str]:
+    """Map jar class key -> normalized class key (slash path, no .java)."""
+    class_keys = map_doc.get("class_keys")
+    if not isinstance(class_keys, dict):
+        class_keys = {}
+    out: dict[str, str] = {}
+    for jar_key, raw_key in jar_raw_index(raw_src, jar_keys).items():
+        norm_key = class_keys.get(raw_key, raw_key)
+        if (norm_src / (norm_key + ".java")).is_file():
+            out[jar_key] = norm_key
+    return out
+
+
+def _normalize_summary(
+    norm_result: dict[str, Any], aliases: dict[str, dict[str, str]]
+) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    keys = (
+        "stage",
+        "map_version",
+        "files",
+        "renamed_files",
+        "aliases",
+        "package_segments",
+        "renamed_package_segments",
+        "class_names",
+        "renamed_class_names",
+        "generic_names",
+        "tokens_rewritten",
+        "vf_constructors_fixed",
+        "map",
+        "cached",
+        "seconds",
+    )
+    for key in keys:
+        if key == "aliases":
+            summary[key] = aliases or {}
+        elif key in norm_result:
+            summary[key] = norm_result[key]
+    return summary
+
+
+def _norm_signature(summary: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        summary.get("map_version"),
+        summary.get("files"),
+        summary.get("renamed_files"),
+        summary.get("tokens_rewritten"),
+        summary.get("vf_constructors_fixed"),
+    )
+
+
 def _run_engine(
     engine: str,
     jar: Path,
@@ -169,71 +260,196 @@ def _run_engine(
     cache: StageCache,
     tool_ids: dict[str, str],
     use_cache: bool = True,
+    jar_keys: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
-    params = {"engine": engine, "jar_sha": cache.jar_sha256}
-    key = cache.key("decompile-" + engine, params, tool_ids)
-    slot = cache.open("decompile-" + engine, key)
+    stage = "decompile-" + engine
+    params = {
+        "engine": engine,
+        "jar_sha": cache.jar_sha256,
+        "pipeline": PIPELINE_VERSION,
+        "map_version": normalize.MAP_VERSION,
+    }
+    key = cache.key(stage, params, tool_ids)
+    slot = cache.open(stage, key)
     src_dir = slot.directory / "src"
     classes_dir = slot.directory / "classes"
     result_path = slot.directory / "result.json"
 
-    if use_cache and slot.hit and (result_path.is_file() or src_dir.is_dir()):
-        cached = read_json(result_path, default=None)
-        if isinstance(cached, dict) and cached.get("engine") == engine:
-            cached = dict(cached)
-            cached["cached"] = True
-            cached["seconds"] = round(time.monotonic() - started, 3)
-            return cached
+    cached: Optional[dict[str, Any]] = None
+    if use_cache and slot.hit and result_path.is_file() and src_dir.is_dir():
+        loaded = read_json(result_path, default=None)
+        if (
+            isinstance(loaded, dict)
+            and loaded.get("engine") == engine
+            and int(loaded.get("pipeline") or 0) == PIPELINE_VERSION
+            and loaded.get("ran")
+        ):
+            cached = loaded
 
-    cmd = engine_command(engine, tools, jar, src_dir)
-    if cmd is None:
-        return {
-            "engine": engine,
-            "label": ENGINE_LABELS.get(engine, engine),
-            "ran": False,
-            "cached": False,
-            "error": "tool or java runtime missing",
-            "files": 0,
-            "seconds": round(time.monotonic() - started, 3),
-        }
+    keys_for_aliases = jar_keys if jar_keys is not None else jar_class_keys(jar)
+    raw_files = _java_sources(src_dir) if src_dir.is_dir() else []
+    aliases = normalize.derive_aliases(src_dir, keys_for_aliases) if raw_files else {}
+    norm_result: Optional[dict[str, Any]] = None
+    proc_rc: Optional[int] = None
+    proc_timed_out = False
+    proc_stderr_tail = ""
+    reuse_raw = False
 
-    cache.begin(slot)
-    ensure_dir(src_dir)
-    proc = run(cmd, timeout=ENGINE_TIMEOUTS.get(engine, 1200))
-
-    files = _java_sources(src_dir)
-    verify_result: dict[str, Any] = {"files": 0}
-    if files:
-        verify_result = verify.compile_tree(
+    if cached is not None and raw_files:
+        norm_result = normalize.normalize_cached(
+            cache,
+            engine,
             src_dir,
-            jar,
-            classes_dir,
-            major=major,
-            timeout=1800,
+            tool_ids,
+            use_cache=use_cache,
+            aliases=aliases,
+        )
+        cached_norm = (
+            cached.get("normalize") if isinstance(cached.get("normalize"), dict) else {}
+        )
+        cached_aliases = cached_norm.get("aliases")
+        if cached_aliases is None:
+            cached_aliases = {}
+        norm_same = cached_aliases == aliases and _norm_signature(
+            cached_norm
+        ) == _norm_signature(norm_result)
+        cached_verify = (
+            cached.get("verify") if isinstance(cached.get("verify"), dict) else {}
+        )
+        norm_src = Path(str(norm_result.get("dir") or (src_dir.parent / "src")))
+        norm_sources = _java_sources(norm_src) if norm_src.is_dir() else []
+        verify_current = bool(
+            cached_verify.get("helper") is True
+            and cached_verify.get("compiler")
+            and isinstance(cached_verify.get("source_clean_ratio"), (int, float))
+            and "compilable_files" in cached_verify
+            and isinstance(cached.get("source_error_counts"), dict)
+        )
+        if (
+            norm_same
+            and verify_current
+            and int(cached.get("norm_files") or 0) == len(norm_sources)
+        ):
+            result = dict(cached)
+            result["cached"] = True
+            result["normalize"] = _normalize_summary(norm_result, aliases)
+            result["norm_files"] = len(norm_sources)
+            result["seconds"] = round(time.monotonic() - started, 3)
+            return result
+        reuse_raw = True
+        proc_rc = cached.get("rc")
+        proc_timed_out = bool(cached.get("timed_out"))
+        proc_stderr_tail = str(cached.get("stderr_tail") or "")
+
+    if not reuse_raw:
+        cmd = engine_command(engine, tools, jar, src_dir)
+        if cmd is None:
+            return {
+                "engine": engine,
+                "label": ENGINE_LABELS.get(engine, engine),
+                "pipeline": PIPELINE_VERSION,
+                "ran": False,
+                "cached": False,
+                "error": "tool or java runtime missing",
+                "files": 0,
+                "seconds": round(time.monotonic() - started, 3),
+            }
+
+        tag = cache.jar_sha256[:16]
+        cache.begin(slot)
+        ensure_dir(src_dir)
+        progress.event("decompile", f"{engine}: start", sha=tag, engine=engine)
+        proc = run(cmd, timeout=ENGINE_TIMEOUTS.get(engine, 1200))
+        proc_rc = proc.rc
+        proc_timed_out = proc.timed_out
+        proc_stderr_tail = proc.brief(300)
+        raw_files = _java_sources(src_dir)
+        aliases = normalize.derive_aliases(src_dir, keys_for_aliases)
+        progress.event(
+            "decompile",
+            f"{engine}: {len(raw_files)} raw files · {proc.seconds:.0f}s",
+            sha=tag,
+            engine=engine,
         )
 
+    files = raw_files
+    normalize_summary: dict[str, Any] = {}
+    verify_result: dict[str, Any] = {"files": 0}
+    norm_files: list[Path] = []
+    if files:
+        if norm_result is None:
+            norm_result = normalize.normalize_cached(
+                cache,
+                engine,
+                src_dir,
+                tool_ids,
+                use_cache=use_cache,
+                aliases=aliases,
+            )
+        normalize_summary = _normalize_summary(norm_result, aliases)
+        tag = cache.jar_sha256[:16]
+        progress.event(
+            "normalize",
+            f"{engine}: {norm_result.get('files')} files · "
+            f"{norm_result.get('renamed_files', 0)} renamed · "
+            f"{norm_result.get('tokens_rewritten', 0)} tokens",
+            sha=tag,
+            engine=engine,
+        )
+        norm_src = Path(str(norm_result.get("dir") or (src_dir.parent / "src")))
+        norm_files = _java_sources(norm_src)
+        if norm_files:
+            verify_result = verify.compile_tree(
+                norm_src,
+                jar,
+                classes_dir,
+                major=major,
+                timeout=1800,
+            )
+
     summary = verify.summarize(verify_result)
+    tag = cache.jar_sha256[:16]
+    progress.event(
+        "verify",
+        f"{engine}: {summary.get('clean_files')}/{summary.get('compilable_files')} clean"
+        f" · invalid {summary.get('name_invalid_files')}"
+        f" · ratio {summary.get('source_clean_ratio')}",
+        sha=tag,
+        engine=engine,
+    )
     result: dict[str, Any] = {
         "engine": engine,
         "label": ENGINE_LABELS.get(engine, engine),
+        "pipeline": PIPELINE_VERSION,
+        "map_version": normalize.MAP_VERSION,
         "ran": True,
         "cached": False,
-        "rc": proc.rc,
-        "timed_out": proc.timed_out,
+        "rc": proc_rc,
+        "timed_out": proc_timed_out,
         "files": len(files),
+        "norm_files": len(norm_files),
+        "normalize": normalize_summary,
         "verify": summary,
         "source_error_files": verify_result.get("source_error_files", []),
+        "source_error_counts": verify_result.get("source_error_counts", {}),
         "dependency_error_files": verify_result.get("dependency_error_files", []),
         "by_key": verify_result.get("by_key", {}),
         "samples": verify_result.get("samples", [])[:8],
-        "stderr_tail": proc.brief(300),
+        "stderr_tail": proc_stderr_tail,
         "seconds": round(time.monotonic() - started, 3),
     }
     if result["source_error_files"]:
         write_json(slot.directory / "source-errors.json", result["source_error_files"])
     write_json(result_path, result)
-    cache.commit(slot, {"engine": engine})
+    cache.commit(
+        slot,
+        {
+            "engine": engine,
+            "pipeline": PIPELINE_VERSION,
+            "map_version": normalize.MAP_VERSION,
+        },
+    )
     return result
 
 
@@ -252,6 +468,7 @@ def cascade(
     results: list[dict[str, Any]] = []
     indexes: dict[str, dict[str, Path]] = {}
     error_sets: dict[str, set[str]] = {}
+    error_counts: dict[str, dict[str, int]] = {}
 
     jar_keys = jar_class_keys(jar)
     all_keys: set[str] = set(jar_keys)
@@ -263,7 +480,15 @@ def cascade(
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(
-                _run_engine, engine, jar, major, tools, cache, tool_ids, use_cache
+                _run_engine,
+                engine,
+                jar,
+                major,
+                tools,
+                cache,
+                tool_ids,
+                use_cache,
+                jar_keys,
             ): engine
             for engine in order
         }
@@ -274,39 +499,102 @@ def cascade(
     for engine in order:
         result = results_by_engine[engine]
         results.append(result)
-        src_dir = cache.base / ("decompile-" + engine) / "src"
+        raw_src = cache.base / ("decompile-" + engine) / "src"
+        norm_base = cache.base / ("normalize-" + engine)
         if result.get("ran"):
-            indexes[engine] = map_to_jar(index_sources(src_dir), jar_keys)
-            error_sets[engine] = set(result.get("source_error_files", []))
+            map_doc = read_json(norm_base / "map.json", default={}) or {}
+            if not isinstance(map_doc, dict):
+                map_doc = {}
+            indexes[engine] = normalized_index(
+                raw_src, norm_base / "src", map_doc, jar_keys
+            )
+            error_sets[engine] = {
+                str(item).replace("\\", "/")
+                for item in result.get("source_error_files", [])
+            }
+            raw_counts = result.get("source_error_counts")
+            error_counts[engine] = (
+                {
+                    str(name).replace("\\", "/"): int(count)
+                    for name, count in raw_counts.items()
+                }
+                if isinstance(raw_counts, dict)
+                else {}
+            )
         else:
             indexes[engine] = {}
             error_sets[engine] = set()
+            error_counts[engine] = {}
 
     merged_dir = work_dir / "src"
     reset_dir(merged_dir)
     chosen: dict[str, str] = {}
     chosen_counts: dict[str, int] = {e: 0 for e in order}
+    best_effort: dict[str, str] = {}
     unresolved: list[str] = []
+    merged_owner: dict[str, str] = {}
 
     for key in sorted(all_keys):
         picked = False
         for engine in order:
-            path = indexes[engine].get(key)
-            if path is None:
+            norm_key = indexes[engine].get(key)
+            if not norm_key:
                 continue
-            rel = path.relative_to(
-                cache.base / ("decompile-" + engine) / "src"
-            ).as_posix()
-            if rel in error_sets[engine]:
+            if (norm_key + ".java") in error_sets[engine]:
                 continue
-            dest = merged_dir / (key + ".java")
+            owner = merged_owner.get(norm_key)
+            if owner is not None and owner != key:
+                continue
+            src = cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
+            if not src.is_file():
+                continue
+            dest = merged_dir / (norm_key + ".java")
             ensure_dir(dest.parent)
-            shutil.copy2(path, dest)
+            shutil.copy2(src, dest)
             chosen[key] = engine
             chosen_counts[engine] += 1
+            merged_owner[norm_key] = key
             picked = True
             break
         if not picked:
+            # No engine produced a clean file for this class. Dropping it also
+            # removes its symbols from the compilation, which makes every
+            # dependent class fail with cascading cannot-find-symbol errors.
+            # Keep the least-broken candidate instead and let verification
+            # count its own errors honestly.
+            best: Optional[tuple[int, int, str, str]] = None
+            for position, engine in enumerate(order):
+                norm_key = indexes[engine].get(key)
+                if not norm_key:
+                    continue
+                owner = merged_owner.get(norm_key)
+                if owner is not None and owner != key:
+                    continue
+                src = (
+                    cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
+                )
+                if not src.is_file():
+                    continue
+                normal = norm_key + ".java"
+                score = error_counts.get(engine, {}).get(normal)
+                if score is None:
+                    score = 1 if normal in error_sets.get(engine, set()) else 0
+                candidate = (score, position, engine, norm_key)
+                if best is None or candidate < best:
+                    best = candidate
+            if best is not None:
+                _, _, engine, norm_key = best
+                src = (
+                    cache.base / ("normalize-" + engine) / "src" / (norm_key + ".java")
+                )
+                dest = merged_dir / (norm_key + ".java")
+                ensure_dir(dest.parent)
+                shutil.copy2(src, dest)
+                chosen[key] = engine
+                chosen_counts[engine] += 1
+                best_effort[key] = engine
+                merged_owner[norm_key] = key
+                continue
             if "$" in key and key.split("$", 1)[0] in chosen:
                 continue
             unresolved.append(key)
@@ -320,9 +608,19 @@ def cascade(
             major=major,
             timeout=1800,
         )
+    merged_summary = verify.summarize(merged_verify)
+    progress.event(
+        "merge",
+        f"{len(chosen)}/{len(jar_keys)} classes · {len(unresolved)} unresolved · "
+        f"{len(best_effort)} best-effort · ratio {merged_summary.get('source_clean_ratio')}",
+        sha=cache.jar_sha256[:16],
+    )
 
     report: dict[str, Any] = {
         "stage": "decompile",
+        "pipeline": PIPELINE_VERSION,
+        "map_version": normalize.MAP_VERSION,
+        "toolset": paths.TOOLSET_VERSION,
         "jar": str(jar),
         "sha256": cache.jar_sha256,
         "cascade_order": order,
@@ -330,10 +628,12 @@ def cascade(
         "merged": {
             "dir": str(merged_dir),
             "files": len(chosen),
-            "verify": verify.summarize(merged_verify),
+            "verify": merged_summary,
             "samples": merged_verify.get("samples", [])[:12],
         },
         "chosen": chosen_counts,
+        "best_effort": len(best_effort),
+        "best_effort_sample": sorted(best_effort)[:20],
         "jar_classes": len(jar_keys),
         "unresolved_classes": len(unresolved),
         "unresolved_sample": unresolved[:20],

@@ -369,16 +369,25 @@ def compile_tree(
     error_files: set[str] = set()
     source_files: set[str] = set()
     dependency_files: set[str] = set()
+    source_counts: dict[str, int] = {}
+    dependency_counts: dict[str, int] = {}
     samples: list[dict[str, Any]] = []
+
+    def source_key(name: str) -> str:
+        path = Path(name)
+        return relpath(path, src_dir) if path.is_absolute() else name.replace("\\", "/")
 
     for diag in diagnostics:
         by_key[diag.key] = by_key.get(diag.key, 0) + 1
         if diag.key.startswith("compiler.err."):
             error_files.add(diag.file)
+            key = source_key(diag.file)
             if diag.is_dependency:
                 dependency_files.add(diag.file)
+                dependency_counts[key] = dependency_counts.get(key, 0) + 1
             else:
                 source_files.add(diag.file)
+                source_counts[key] = source_counts.get(key, 0) + 1
             if len(samples) < 25:
                 samples.append(
                     {
@@ -442,6 +451,8 @@ def compile_tree(
             "error_files": relset(error_files),
             "source_error_files": relset(source_files),
             "dependency_error_files": relset(dependency_files),
+            "source_error_counts": dict(sorted(source_counts.items())),
+            "dependency_error_counts": dict(sorted(dependency_counts.items())),
             "by_key": dict(sorted(by_key.items(), key=lambda kv: (-kv[1], kv[0]))),
             "samples": samples,
             "classes_emitted": emitted,
@@ -480,4 +491,6 @@ def summarize(verify: dict[str, Any]) -> dict[str, Any]:
         "source_clean_ratio": ratio,
         "dependency_error_files": len(verify.get("dependency_error_files", [])),
         "classes_emitted": verify.get("classes_emitted", 0),
+        "compiler": verify.get("compiler"),
+        "helper": bool(verify.get("helper")),
     }

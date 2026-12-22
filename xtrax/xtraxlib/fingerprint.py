@@ -78,6 +78,52 @@ def _classloader_chain(
     return loaders, named
 
 
+def _structure(classes: dict[str, classfile.ClassInfo]) -> dict[str, Any]:
+    """Bytecode-shape metrics that survive string-table and manifest stripping."""
+    total = len(classes) or 1
+    methods = [method for c in classes.values() for method in c.methods]
+    method_total = len(methods) or 1
+    cls_syn = sum(1 for c in classes.values() if c.access & 0x1000)
+    m_syn = sum(1 for m in methods if m[2] & 0x1000)
+    clinit = sum(
+        1 for c in classes.values() if any(m[0] == "<clinit>" for m in c.methods)
+    )
+    srcfile = sum(1 for c in classes.values() if c.source_file)
+    throwable = sum(
+        1 for c in classes.values() if c.super_name == "java/lang/Throwable"
+    )
+    longs = [s for c in classes.values() for s in c.strings if len(s) >= 6]
+    cipher = [
+        s
+        for s in longs
+        if sum(1 for ch in s if ord(ch) > 126 or ord(ch) < 32) / len(s) > 0.25
+    ]
+    long_total = len(longs) or 1
+    random_cls = sum(
+        1
+        for c in classes.values()
+        if not c.source_file
+        and len(c.simple_name.split("$", 1)[0]) >= 10
+        and c.simple_name.split("$", 1)[0].isalpha()
+        and c.simple_name.split("$", 1)[0].islower()
+    )
+    return {
+        "classes": len(classes),
+        "methods": len(methods),
+        "synthetic_classes": cls_syn,
+        "synthetic_methods": m_syn,
+        "class_synthetic_ratio": round(cls_syn / total, 4),
+        "method_synthetic_ratio": round(m_syn / method_total, 4),
+        "source_file_ratio": round(srcfile / total, 4),
+        "clinit_ratio": round(clinit / total, 4),
+        "throwable_super_ratio": round(throwable / total, 4),
+        "long_strings": len(longs),
+        "encrypted_strings": len(cipher),
+        "encrypted_string_ratio": round(len(cipher) / long_total, 4),
+        "random_class_count": random_cls,
+    }
+
+
 def _match_evidence(
     evidence: dict[str, str],
     string_blob: str,
@@ -87,6 +133,7 @@ def _match_evidence(
     attr_blob: str,
     attr_set: set[str],
     manifest_blob: str,
+    structure: dict[str, Any],
 ) -> Optional[dict[str, Any]]:
     kind = evidence.get("kind", "")
     pattern = evidence.get("pattern", "")
@@ -126,6 +173,24 @@ def _match_evidence(
     elif kind == "manifest_value_contains":
         if pattern in manifest_blob:
             return {"kind": kind, "pattern": pattern, "hits": 1}
+    elif kind in ("structure_at_least", "structure_at_most"):
+        metric, _, raw = pattern.partition(":")
+        try:
+            threshold = float(raw)
+            value = float(structure.get(metric))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        matched = (
+            value >= threshold if kind == "structure_at_least" else value <= threshold
+        )
+        if matched:
+            return {
+                "kind": kind,
+                "pattern": pattern,
+                "metric": metric,
+                "value": round(value, 4),
+                "hits": 1,
+            }
     return None
 
 
@@ -220,9 +285,11 @@ def scan(jar: Path) -> dict[str, Any]:
     manifest_blob = "\n".join(f"{k}: {v}" for k, v in manifest.items())
 
     signals: list[dict[str, Any]] = []
+    structure = _structure(classes)
     for rule in rules.get("rules", []):
         hits: list[dict[str, Any]] = []
-        for evidence in rule.get("evidence", []):
+        evidence_list = rule.get("evidence", [])
+        for evidence in evidence_list:
             match = _match_evidence(
                 evidence,
                 string_blob,
@@ -232,15 +299,25 @@ def scan(jar: Path) -> dict[str, Any]:
                 attr_blob,
                 set(attr_hist),
                 manifest_blob,
+                structure,
             )
             if match:
                 hits.append(match)
+        if rule.get("mode") == "all" and len(hits) < len(evidence_list):
+            hits = []
         if hits:
+            weight = int(rule.get("weight", 50))
+            confidence = round(min(0.99, weight / 100.0), 2)
+            if rule.get("mode") == "all" and evidence_list:
+                coverage = len(hits) / len(evidence_list)
+                confidence = round(min(0.99, confidence * (0.55 + 0.45 * coverage)), 2)
             signals.append(
                 {
                     "id": rule.get("id", "unknown"),
                     "label": rule.get("label", rule.get("id", "unknown")),
-                    "weight": int(rule.get("weight", 50)),
+                    "weight": weight,
+                    "confidence": confidence,
+                    "mode": rule.get("mode", "any"),
                     "source": rule.get("source", ""),
                     "evidence": hits,
                 }
@@ -333,9 +410,24 @@ def scan(jar: Path) -> dict[str, Any]:
             "info",
         )
 
+    if (
+        structure["class_synthetic_ratio"] >= 0.8
+        and structure["method_synthetic_ratio"] >= 0.6
+    ):
+        tag(
+            "synthetic-classes",
+            "most classes and methods carry ACC_SYNTHETIC",
+            {
+                "class_ratio": structure["class_synthetic_ratio"],
+                "method_ratio": structure["method_synthetic_ratio"],
+            },
+            "medium",
+        )
     if signals:
         primary = signals[0]
-        confidence = round(min(0.99, primary["weight"] / 100.0), 2)
+        confidence = primary.get("confidence")
+        if confidence is None:
+            confidence = round(min(0.99, primary["weight"] / 100.0), 2)
         family = primary["id"]
         family_label = primary["label"]
     elif encrypted:
@@ -365,6 +457,7 @@ def scan(jar: Path) -> dict[str, Any]:
         "size": size,
         "size_human": human_bytes(size),
         "seconds": round(time.monotonic() - started, 3),
+        "structure": structure,
         "archive": {
             "entries": len(entries),
             "classes": total_classes,

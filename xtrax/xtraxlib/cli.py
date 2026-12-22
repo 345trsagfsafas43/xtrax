@@ -16,11 +16,12 @@ from typing import Any, Optional
 
 from . import decompile as decompile_stage
 from . import fingerprint as fingerprint_stage
+from . import normalize as normalize_stage
 from . import paths, verify as verify_stage
 from .cache import StageCache
 from .util import read_json, sha256_file, write_json
 
-STAGE_NAMES = ("scan", "decompile", "verify", "run")
+STAGE_NAMES = ("scan", "decompile", "normalize", "verify", "run")
 
 
 def _emit(payload: dict[str, Any], out: Optional[Path] = None) -> None:
@@ -28,9 +29,7 @@ def _emit(payload: dict[str, Any], out: Optional[Path] = None) -> None:
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text + "\n", encoding="utf-8")
-        print(str(out))
-    else:
-        print(text)
+    print(text)
 
 
 def _prepare(jar_arg: str) -> tuple[Path, str]:
@@ -129,6 +128,58 @@ def cmd_decompile(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def cmd_normalize(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    tools = paths.resolve_tools()
+    tool_ids = paths.tool_versions(tools)
+    cache = StageCache(sha, enabled=not args.no_cache)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+
+    if args.dir:
+        src_dir = Path(args.dir).expanduser().resolve()
+        if not src_dir.is_dir():
+            raise SystemExit(f"xtrax: source dir not found: {src_dir}")
+        out_dir = work / "normalize" / "src"
+        result = normalize_stage.normalize_tree(src_dir, out_dir)
+        maps = result.pop("maps", {})
+        write_json(
+            work / "normalize" / "map.json",
+            {"map_version": result.get("map_version"), **maps},
+        )
+        result["cached"] = False
+    else:
+        engine = args.engine
+        if engine == "auto":
+            engine = next(
+                (
+                    cand
+                    for cand in decompile_stage.ENGINES
+                    if (cache.base / ("decompile-" + cand) / "src").is_dir()
+                ),
+                "",
+            )
+            if not engine:
+                raise SystemExit(
+                    "xtrax: no cached decompile tree; run decompile first or pass --dir"
+                )
+        raw_dir = cache.base / ("decompile-" + engine) / "src"
+        if not raw_dir.is_dir():
+            raise SystemExit(f"xtrax: no cached {engine} decompile tree for {jar.name}")
+        _verbose(args, f"normalizing {engine} tree for {jar.name}")
+        result = dict(
+            normalize_stage.normalize_cached(
+                cache, engine, raw_dir, tool_ids, use_cache=not args.no_cache
+            )
+        )
+        result["engine"] = engine
+        write_json(work / f"normalize-{engine}.json", result)
+
+    result["jar"] = str(jar)
+    result["sha256"] = sha
+    return result
+
+
 def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     jar, sha = _prepare(args.jar)
     tools = paths.resolve_tools()
@@ -167,12 +218,19 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
             "newest_jdk": scan.get("class_version", {}).get("newest_jdk"),
         },
         "decompile": {
+            "pipeline": decomp.get("pipeline"),
+            "map_version": decomp.get("map_version"),
             "engines": [
                 {
                     "engine": e.get("engine"),
                     "ran": e.get("ran"),
                     "cached": e.get("cached"),
                     "files": e.get("files"),
+                    "norm_files": e.get("norm_files"),
+                    "normalize": {
+                        k: (e.get("normalize") or {}).get(k)
+                        for k in ("files", "renamed_files", "tokens_rewritten")
+                    },
                     "verify": e.get("verify"),
                     "seconds": e.get("seconds"),
                 }
@@ -232,6 +290,22 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_dec)
     p_dec.set_defaults(func=cmd_decompile)
 
+    p_norm = sub.add_parser(
+        "normalize", help="rewrite illegal JVM names in a decompiled tree"
+    )
+    p_norm.add_argument("jar")
+    p_norm.add_argument(
+        "--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES
+    )
+    p_norm.add_argument(
+        "--dir",
+        default=None,
+        help="normalize this source directory instead of a cache tree",
+    )
+    p_norm.add_argument("--no-scan", action="store_true")
+    add_common(p_norm)
+    p_norm.set_defaults(func=cmd_normalize)
+
     p_ver = sub.add_parser("verify", help="compile a source tree against the jar")
     p_ver.add_argument("jar")
     p_ver.add_argument(
@@ -265,7 +339,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         payload = args.func(args)
     except SystemExit as exc:
-        print(str(exc), file=sys.stderr)
+        message = str(exc) or "could not run"
+        print(message, file=sys.stderr)
+        _emit({"stage": args.command, "error": message}, args.out)
         return 1
     except Exception as exc:  # noqa: BLE001 - the CLI must always answer with JSON
         payload = {"stage": args.command, "error": f"{type(exc).__name__}: {exc}"}

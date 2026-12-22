@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xtrax — live build telemetry</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#050505;
+    --panel:#0a0a0a;
+    --panel-2:#0e0e0e;
+    --ink:#f0f0f0;
+    --ink-2:#a4a4a4;
+    --ink-3:#6d6d6d;
+    --ink-4:#3c3c3c;
+    --line:#191919;
+    --line-2:#242424;
+    --hot:#ff5c2b;
+    --ok:#7bf1a8;
+    --warn:#f1d97b;
+    --bad:#f17b7b;
+    --sans:"Archivo","Helvetica Neue",Helvetica,Arial,sans-serif;
+    --mono:"DM Mono","Cascadia Mono","SFMono-Regular",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg);color:var(--ink);
+    font:400 14px/1.5 var(--sans);
+    -webkit-font-smoothing:antialiased;
+    padding:0 0 64px;
+  }
+  ::selection{background:var(--hot);color:#000}
+
+  /* ── header rail ─────────────────────────────────────────── */
+  header{
+    position:sticky;top:0;z-index:20;
+    display:flex;align-items:center;gap:20px;
+    padding:14px 26px;
+    background:rgba(5,5,5,.86);
+    backdrop-filter:blur(14px);
+    border-bottom:1px solid var(--line);
+  }
+  .brand{display:flex;align-items:baseline;gap:10px;min-width:0}
+  .brand b{font:600 15px/1 var(--sans);letter-spacing:.16em;text-transform:uppercase}
+  .brand span{font:300 11px/1 var(--mono);color:var(--ink-3);letter-spacing:.2em;text-transform:uppercase}
+  .rail-grow{flex:1}
+  select{
+    appearance:none;background:var(--panel-2);color:var(--ink-2);
+    border:1px solid var(--line-2);border-radius:2px;
+    font:400 11px/1 var(--mono);padding:8px 26px 8px 10px;
+    max-width:340px;cursor:pointer;
+    background-image:linear-gradient(45deg,transparent 50%,var(--ink-3) 50%),linear-gradient(135deg,var(--ink-3) 50%,transparent 50%);
+    background-position:calc(100% - 14px) 12px,calc(100% - 9px) 12px;
+    background-size:5px 5px,5px 5px;background-repeat:no-repeat;
+  }
+  select:focus{outline:none;border-color:var(--hot)}
+  .pulse{display:flex;align-items:center;gap:8px;font:400 10px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3)}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ink-4);transition:background .3s}
+  .pulse.on .dot{background:var(--hot);box-shadow:0 0 0 0 rgba(255,92,43,.55);animation:ping 1.8s infinite}
+  .pulse.on{color:var(--hot)}
+  @keyframes ping{70%{box-shadow:0 0 0 7px rgba(255,92,43,0)}100%{box-shadow:0 0 0 0 rgba(255,92,43,0)}}
+  .clock{font:400 11px/1 var(--mono);color:var(--ink-3);letter-spacing:.08em;font-variant-numeric:tabular-nums}
+
+  /* ── hero ────────────────────────────────────────────────── */
+  .hero{
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,460px);gap:1px;
+    background:var(--line);border-bottom:1px solid var(--line);
+  }
+  .hero > *{background:var(--bg)}
+  .hero-left{padding:30px 26px 26px;display:flex;flex-direction:column;gap:20px;justify-content:space-between}
+  .score-wrap{display:flex;align-items:flex-end;gap:16px}
+  #score{
+    font:500 96px/.82 var(--sans);letter-spacing:-.045em;
+    font-variant-numeric:tabular-nums;color:var(--ink);
+    transition:color .4s;
+  }
+  #grade{
+    font:500 46px/.82 var(--sans);letter-spacing:-.03em;
+    padding:2px 14px 6px;border:1px solid var(--line-2);border-radius:2px;
+    transition:color .4s,border-color .4s;
+  }
+  .score-meta{display:flex;flex-direction:column;gap:6px;padding-bottom:8px}
+  .score-meta .k{font:400 10px/1 var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--ink-3)}
+  .score-meta .v{font:400 13px/1.35 var(--mono);color:var(--ink-2)}
+  .spark-wrap{flex:1;min-height:96px;display:flex;flex-direction:column;gap:8px}
+  .spark-head{display:flex;justify-content:space-between;font:400 10px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ink-3)}
+  canvas#spark{width:100%;flex:1;min-height:76px;display:block}
+
+  .hero-right{padding:22px 26px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 26px;align-content:center;border-left:1px solid var(--line)}
+  .metric{display:flex;flex-direction:column;gap:5px;border-bottom:1px solid var(--line);padding:9px 0}
+  .metric:last-child{border-bottom:0}
+  .metric .k{font:400 9.5px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ink-3)}
+  .metric .v{font:400 12px/1.25 var(--mono);color:var(--ink);font-variant-numeric:tabular-nums;word-break:break-word}
+  .metric .v.dim{color:var(--ink-2)}
+  .metric .v.warn{color:var(--warn)}
+  .metric .v.bad{color:var(--bad)}
+
+  /* ── layout ──────────────────────────────────────────────── */
+  main{padding:0 26px}
+  section{padding:26px 0;border-bottom:1px solid var(--line)}
+  h2{
+    font:500 10px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;
+    color:var(--ink-3);margin-bottom:16px;display:flex;align-items:center;gap:12px;
+  }
+  h2::after{content:"";flex:1;height:1px;background:var(--line)}
+  h2 .count{color:var(--ink-4);letter-spacing:.1em}
+
+  /* gates */
+  .gates{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+  .gate{background:var(--panel);padding:13px 14px 12px;display:flex;flex-direction:column;gap:9px;transition:background .3s}
+  .gate:hover{background:var(--panel-2)}
+  .gate-top{display:flex;align-items:center;gap:10px}
+  .gate-grade{
+    font:500 17px/1 var(--sans);width:26px;height:26px;flex:0 0 26px;
+    display:grid;place-items:center;border-radius:2px;
+    border:1px solid var(--line-2);color:var(--ink-2);
+  }
+  .gate-name{font:500 12.5px/1.2 var(--sans);letter-spacing:.01em;flex:1;min-width:0}
+  .gate-score{font:400 11px/1 var(--mono);color:var(--ink-3);font-variant-numeric:tabular-nums}
+  .bar{height:2px;background:var(--line-2);overflow:hidden}
+  .bar > i{display:block;height:100%;width:0;background:var(--ink-3);transition:width .7s cubic-bezier(.2,.7,.2,1),background .4s}
+  .gate-basis{font:300 11px/1.45 var(--mono);color:var(--ink-3);min-height:2.9em}
+
+  /* two column */
+  .cols{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:26px}
+  @media (max-width:1080px){.cols{grid-template-columns:1fr}.hero{grid-template-columns:1fr}}
+
+  /* jobs */
+  .job{display:grid;grid-template-columns:14px minmax(0,1fr) 92px;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+  .job:last-child{border-bottom:0}
+  .job-state{width:7px;height:7px;border-radius:50%;background:var(--ink-4)}
+  .job.done .job-state{background:var(--ok)}
+  .job.active .job-state{background:var(--hot);animation:ping 1.8s infinite;box-shadow:0 0 0 0 rgba(255,92,43,.5)}
+  .job-title{font:500 12.5px/1.3 var(--sans)}
+  .job-note{font:300 11px/1.4 var(--mono);color:var(--ink-3);margin-top:2px}
+  .job-pct{font:400 10px/1 var(--mono);color:var(--ink-3);text-align:right;letter-spacing:.06em}
+  .job.done .job-pct{color:var(--ok)}
+  .job.active .job-pct{color:var(--hot)}
+
+  /* engines */
+  .eng{display:grid;grid-template-columns:110px minmax(0,1fr) 150px;gap:12px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+  .eng:last-child{border-bottom:0}
+  .eng-name{font:400 11.5px/1 var(--mono);color:var(--ink-2);letter-spacing:.04em}
+  .eng-bar{height:3px;background:var(--line-2);position:relative;overflow:hidden}
+  .eng-bar > i{position:absolute;inset:0 auto 0 0;background:var(--ok);width:0;transition:width .7s ease,background .4s}
+  .eng-bar > b{position:absolute;inset:0 auto 0 0;background:var(--hot);width:0;transition:width .7s ease}
+  .eng-meta{font:300 10.5px/1 var(--mono);color:var(--ink-3);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .eng.stale .eng-name,.eng.stale .eng-meta{color:var(--warn)}
+  .eng.stale .eng-bar > i{background:var(--warn)}
+  .eng.running .eng-name{color:var(--hot)}
+
+  /* events */
+  .events{max-height:290px;overflow:auto;border:1px solid var(--line);background:var(--panel)}
+  .events::-webkit-scrollbar{width:8px}
+  .events::-webkit-scrollbar-thumb{background:var(--line-2)}
+  .ev{display:grid;grid-template-columns:62px 152px minmax(0,1fr);gap:10px;padding:6px 12px;border-bottom:1px solid var(--line);font:300 11.5px/1.4 var(--mono)}
+  .ev:last-child{border-bottom:0}
+  .ev-t{color:var(--ink-4)}
+  .ev-k{color:var(--hot);text-transform:uppercase;letter-spacing:.06em;font-size:10px;padding-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ev-k.done{color:var(--ok)}
+  .ev-k.warn{color:var(--warn)}
+  .ev-m{color:var(--ink-2);word-break:break-word}
+  .empty{font:300 11.5px/1.6 var(--mono);color:var(--ink-4);padding:14px 12px}
+
+  /* stages strip */
+  .stages{display:flex;flex-wrap:wrap;gap:6px}
+  .stage{
+    display:flex;align-items:center;gap:7px;
+    border:1px solid var(--line-2);border-radius:2px;padding:6px 9px;
+    font:400 10.5px/1 var(--mono);color:var(--ink-2);
+  }
+  .stage em{font-style:normal;color:var(--ink-4)}
+  .stage .pip{width:5px;height:5px;border-radius:50%;background:var(--ok)}
+  .stage.running .pip{background:var(--hot);animation:ping 1.6s infinite}
+  .stage.partial .pip{background:var(--warn)}
+  .stage.none .pip{background:var(--ink-4)}
+
+  /* footer */
+  footer{padding:18px 26px 0;display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;font:300 10.5px/1.6 var(--mono);color:var(--ink-4);letter-spacing:.06em}
+  .err{color:var(--bad)}
+  .fade-in{animation:fade .5s ease both}
+  @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand"><b>xtrax</b><span>live build telemetry</span></div>
+  <div class="rail-grow"></div>
+  <select id="target" aria-label="target jar"></select>
+  <div class="pulse" id="pulse"><span class="dot"></span><span id="pulse-label">idle</span></div>
+  <div class="clock" id="clock">--:--:--</div>
+</header>
+
+<div class="hero">
+  <div class="hero-left">
+    <div class="score-wrap">
+      <div id="score">--</div>
+      <div id="grade">·</div>
+      <div class="score-meta">
+        <div class="k">weighted</div>
+        <div class="v" id="core">core ·</div>
+        <div class="v" id="weakest" style="color:var(--ink-3)">—</div>
+      </div>
+    </div>
+    <div class="spark-wrap">
+      <div class="spark-head"><span>score trajectory</span><span id="spark-delta">—</span></div>
+      <canvas id="spark" width="640" height="74"></canvas>
+    </div>
+  </div>
+  <div class="hero-right" id="metrics"></div>
+</div>
+
+<main>
+  <section>
+    <h2>gates <span class="count" id="gate-count"></span></h2>
+    <div class="gates" id="gates"></div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>work queue</h2>
+      <div id="jobs"></div>
+    </div>
+    <div>
+      <h2>engines <span class="count" id="eng-count"></span></h2>
+      <div id="engines"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>cache stages</h2>
+    <div class="stages" id="stages"></div>
+  </section>
+
+  <section>
+    <h2>activity <span class="count" id="ev-count"></span></h2>
+    <div class="events" id="events"><div class="empty">no activity yet</div></div>
+  </section>
+</main>
+
+<footer>
+  <div id="versions">—</div>
+  <div id="stamp">—</div>
+</footer>
+
+<script>
+(() => {
+  const GRADE_COLOR = {A:'#7bf1a8', B:'#c8f17b', C:'#f1d97b', D:'#f1a97b', F:'#f17b7b'};
+  const POLL_MS = 1500;
+  const HISTORY_MAX = 240;
+
+  const el = id => document.getElementById(id);
+  const nodes = {
+    score: el('score'), grade: el('grade'), core: el('core'), weakest: el('weakest'),
+    metrics: el('metrics'), gates: el('gates'), gateCount: el('gate-count'),
+    jobs: el('jobs'), engines: el('engines'), engCount: el('eng-count'),
+    stages: el('stages'), events: el('events'), evCount: el('ev-count'),
+    target: el('target'), pulse: el('pulse'), pulseLabel: el('pulse-label'),
+    clock: el('clock'), versions: el('versions'), stamp: el('stamp'),
+    spark: el('spark'), sparkDelta: el('spark-delta'),
+  };
+
+  let history = [];
+  let currentTarget = null;
+  let lastSignature = '';
+  let targetsLoaded = false;
+
+  const pct = v => (v === null || v === undefined) ? '—' : (v * 100).toFixed(1) + '%';
+  const num = v => (v === null || v === undefined) ? '—' : Number(v).toLocaleString();
+  const secs = v => (v === null || v === undefined) ? '—' : Number(v).toFixed(1) + 's';
+  const hhmmss = ts => {
+    if (!ts) return '--:--:--';
+    const d = new Date(ts * 1000);
+    return d.toTimeString().slice(0, 8);
+  };
+
+  function color(grade){ return GRADE_COLOR[grade] || 'var(--ink-3)'; }
+
+  /* ── sparkline ─────────────────────────────────────────── */
+  function drawSpark(){
+    const c = nodes.spark, ctx = c.getContext('2d');
+    const dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== w * dpr || c.height !== h * dpr){
+      c.width = w * dpr; c.height = h * dpr;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // grid
+    ctx.strokeStyle = '#161616'; ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++){
+      const y = Math.round(h * i / 4) + .5;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    if (history.length < 2){ nodes.sparkDelta.textContent = 'collecting…'; return; }
+
+    // autoscaled window so small grade moves stay visible
+    let lo = Math.min(...history.map(p => p.score));
+    let hi = Math.max(...history.map(p => p.score));
+    if (hi - lo < 12){ const mid = (hi + lo) / 2; lo = mid - 6; hi = mid + 6; }
+    lo = Math.max(0, lo - 1.5); hi = Math.min(100, hi + 1.5);
+    const x = i => (i / (history.length - 1)) * w;
+    const y = v => h - ((v - lo) / (hi - lo)) * (h - 6) - 3;
+
+    // range labels
+    ctx.font = '9px "DM Mono", monospace';
+    ctx.fillStyle = '#3c3c3c';
+    ctx.textBaseline = 'top';
+    ctx.fillText(hi.toFixed(1), 2, 2);
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(lo.toFixed(1), 2, h - 2);
+
+    // area
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(255,92,43,.22)');
+    grad.addColorStop(1, 'rgba(255,92,43,0)');
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    history.forEach((p, i) => ctx.lineTo(x(i), y(p.score)));
+    ctx.lineTo(w, h); ctx.closePath();
+    ctx.fillStyle = grad; ctx.fill();
+
+    // line
+    ctx.beginPath();
+    history.forEach((p, i) => i ? ctx.lineTo(x(i), y(p.score)) : ctx.moveTo(x(i), y(p.score)));
+    ctx.strokeStyle = '#ff5c2b'; ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round'; ctx.stroke();
+
+    // head
+    const last = history[history.length - 1];
+    ctx.beginPath();
+    ctx.arc(w - 1, y(last.score), 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff5c2b'; ctx.fill();
+
+    const first = history[0].score;
+    const delta = last.score - first;
+    const sign = delta > 0 ? '+' : '';
+    nodes.sparkDelta.textContent = history.length > 1
+      ? `${sign}${delta.toFixed(1)} over ${history.length} samples`
+      : 'collecting…';
+    nodes.sparkDelta.style.color = delta > 0.05 ? 'var(--ok)' : delta < -0.05 ? 'var(--bad)' : 'var(--ink-3)';
+  }
+
+  /* ── renderers ─────────────────────────────────────────── */
+  function renderTargets(list, chosen){
+    if (!list || !list.length) return;
+    const sig = list.map(t => t.id).join('|') + '|' + (chosen || '');
+    if (sig !== lastSignature){
+      lastSignature = sig;
+      nodes.target.innerHTML = list.map(t =>
+        `<option value="${t.id}">${t.name} · ${num(t.classes)}c · ${t.family}</option>`
+      ).join('');
+    }
+    if (chosen) nodes.target.value = chosen;
+  }
+
+  function renderHero(s){
+    const o = s.overall || {};
+    nodes.score.textContent = o.score === undefined ? '--' : Number(o.score).toFixed(1);
+    nodes.grade.textContent = o.grade || '·';
+    nodes.score.style.color = color(o.grade);
+    nodes.grade.style.color = color(o.grade);
+    nodes.grade.style.borderColor = color(o.grade) + '55';
+    nodes.core.textContent = `core ${o.core_grade || '·'} · ${o.core_score ?? '—'}`;
+    const weak = (o.weakest || []).slice(0, 2)
+      .map(w => `${w.grade} ${w.id.replace(/_/g, ' ')}`).join(' · ');
+    nodes.weakest.textContent = weak || '—';
+  }
+
+  function renderMetrics(s){
+    const m = s.metrics || {};
+    const v = s.versions || {};
+    const rows = [
+      ['target', m.jar || '—', ''],
+      ['family', (m.family || '?') + (m.confidence ? ` ${Number(m.confidence).toFixed(2)}` : ''), ''],
+      ['classes', num(m.classes), ''],
+      ['merged files', num(m.merged_files), ''],
+      ['clean ratio', pct(m.merged_ratio), ''],
+      ['name invalid', num(m.name_invalid), Number(m.name_invalid) > 0 ? 'bad' : ''],
+      ['unresolved', num(m.unresolved), Number(m.unresolved) > 0 ? 'warn' : ''],
+      ['engines current', `${m.engines_current ?? 0}/${m.stage_count ?? 4}`, ''],
+      ['pipeline', v.pipeline ? `v${v.pipeline}` : 'unwired', v.pipeline ? '' : 'warn'],
+    ];
+    nodes.metrics.innerHTML = rows.map(([k, val, tone], i) =>
+      `<div class="metric"><span class="k">${k}</span><span class="v${i ? '' : ' dim'} ${tone}">${val}</span></div>`
+    ).join('');
+  }
+
+  function renderGates(s){
+    const gates = s.gates || [];
+    nodes.gateCount.textContent = `${gates.length} gates`;
+    const sorted = [...gates].sort((a, b) => a.score - b.score);
+    nodes.gates.innerHTML = sorted.map(g => `
+      <div class="gate">
+        <div class="gate-top">
+          <div class="gate-grade" style="color:${color(g.grade)};border-color:${color(g.grade)}44">${g.grade}</div>
+          <div class="gate-name">${g.name}</div>
+          <div class="gate-score">${g.score}</div>
+        </div>
+        <div class="bar"><i style="width:${Math.max(0, Math.min(100, g.score))}%;background:${color(g.grade)}"></i></div>
+        <div class="gate-basis">${g.basis || g.note || ''}</div>
+      </div>`).join('');
+  }
+
+  function renderJobs(s){
+    const jobs = s.jobs || [];
+    nodes.jobs.innerHTML = jobs.map(j => `
+      <div class="job ${j.state}">
+        <span class="job-state"></span>
+        <div>
+          <div class="job-title">${j.title}</div>
+          <div class="job-note">${j.note || ''}</div>
+        </div>
+        <div class="job-pct">${j.state === 'done' ? 'done' : Math.round((j.progress || 0) * 100) + '%'}</div>
+      </div>`).join('') || '<div class="empty">no jobs</div>';
+  }
+
+  function renderEngines(s){
+    const engines = s.engines || [];
+    nodes.engCount.textContent = `${engines.length} engines`;
+    nodes.engines.innerHTML = engines.map(e => {
+      const total = Math.max(e.files || 0, 1);
+      const cleanPct = Math.min(100, ((e.clean || 0) / total) * 100);
+      const errPct = Math.min(100 - cleanPct, ((e.errors || 0) / total) * 100);
+      const stateClass = e.state === 'stale' ? 'stale' : (e.state === 'running' || e.state === 'normalized') ? 'running' : '';
+      const meta = e.state === 'pending' ? 'pending'
+        : `${e.state === 'done' ? '' : e.state + ' · '}${num(e.clean)}/${num(e.files)} · ${pct(e.ratio)}`;
+      return `
+        <div class="eng ${stateClass}" title="${e.state}${e.skip_reason ? ' — ' + e.skip_reason : ''}">
+          <span class="eng-name">${e.engine}</span>
+          <div class="eng-bar"><i style="width:${cleanPct}%"></i><b style="left:${cleanPct}%;width:${errPct}%"></b></div>
+          <span class="eng-meta">${meta}</span>
+        </div>`;
+    }).join('') || '<div class="empty">no engine runs</div>';
+  }
+
+  function renderStages(s){
+    const stages = s.stages || [];
+    nodes.stages.innerHTML = stages.map(st => {
+      const sum = st.summary || {};
+      const bits = [];
+      if (sum.files) bits.push(`${sum.files}f`);
+      if (sum.renamed_files) bits.push(`${sum.renamed_files}r`);
+      if (sum.seconds) bits.push(secs(sum.seconds));
+      const cls = st.state === 'done' ? '' : st.state;
+      return `<div class="stage ${cls}"><span class="pip"></span>${st.stage}<em>${bits.join(' · ') || st.state}</em></div>`;
+    }).join('') || '<div class="empty">no cache slots</div>';
+  }
+
+  function renderEvents(s){
+    const events = (s.events || []).slice().reverse();
+    nodes.evCount.textContent = events.length ? `${events.length} events` : '';
+    if (!events.length){
+      nodes.events.innerHTML = '<div class="empty">no activity yet</div>';
+      return;
+    }
+    nodes.events.innerHTML = events.map(e => {
+      const k = String(e.kind || 'info');
+      const tone = /done|ok|pass|complete/.test(k) ? 'done' : /warn|stale|skip|fail/.test(k) ? 'warn' : '';
+      return `<div class="ev"><span class="ev-t">${hhmmss(e.ts)}</span><span class="ev-k ${tone}">${k}</span><span class="ev-m">${e.message || ''}</span></div>`;
+    }).join('');
+  }
+
+  function renderPulse(s){
+    const live = !!s.live;
+    nodes.pulse.classList.toggle('on', live);
+    nodes.pulseLabel.textContent = live ? 'running' : 'idle';
+    nodes.clock.textContent = hhmmss(s.updated);
+    if (s.versions){
+      nodes.versions.textContent = Object.entries(s.versions)
+        .map(([k, v]) => `${k} ${v}`).join('  ·  ');
+    }
+    nodes.stamp.textContent = s.error ? `error: ${s.error}` : `poll ${POLL_MS / 1000}s · ${s.updated_iso || ''}`;
+    nodes.stamp.className = s.error ? 'err' : '';
+  }
+
+  /* ── poll ──────────────────────────────────────────────── */
+  async function poll(){
+    try {
+      const q = currentTarget ? `?target=${encodeURIComponent(currentTarget)}` : '';
+      const res = await fetch('/api/status' + q, {cache: 'no-store'});
+      const s = await res.json();
+
+      if (!currentTarget && s.target) currentTarget = s.target.id;
+      renderTargets(s.targets, currentTarget);
+
+      renderHero(s);
+      renderMetrics(s);
+      renderGates(s);
+      renderJobs(s);
+      renderEngines(s);
+      renderStages(s);
+      renderEvents(s);
+      renderPulse(s);
+
+      if (s.overall && typeof s.overall.score === 'number'){
+        const now = s.updated || Date.now() / 1000;
+        const last = history[history.length - 1];
+        if (!last || Math.abs(last.score - s.overall.score) > 0.001 || (now - last.t) >= 10){
+          history.push({t: now, score: s.overall.score});
+          if (history.length > HISTORY_MAX) history.shift();
+        }
+        drawSpark();
+      }
+      document.body.classList.remove('err');
+    } catch (err){
+      nodes.stamp.textContent = 'server unreachable — retrying';
+      nodes.stamp.className = 'err';
+      nodes.pulse.classList.remove('on');
+      nodes.pulseLabel.textContent = 'offline';
+    }
+  }
+
+  nodes.target.addEventListener('change', () => {
+    currentTarget = nodes.target.value;
+    history = [];
+    poll();
+  });
+  window.addEventListener('resize', drawSpark);
+  if (window.ResizeObserver) new ResizeObserver(drawSpark).observe(nodes.spark);
+
+  poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>

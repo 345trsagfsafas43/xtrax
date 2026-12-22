@@ -73,6 +73,8 @@ public final class DiagCompile {
             "-proc:none",
             "-nowarn",
             "-encoding", "UTF-8",
+            "-Xmaxerrs", "100000",
+            "-Xmaxwarns", "1000",
             "-d", outdir,
             "-classpath", classpath
         );
