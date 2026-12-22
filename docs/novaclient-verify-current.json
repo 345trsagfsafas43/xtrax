@@ -1,0 +1,194 @@
+{
+  "note": "Re-ran current verify.compile_tree against the four cached engine source trees (driver 0.1.6 logic, name-invalid partition). Engine source trees were produced by the original cascade run.",
+  "jar": "C:\\Users\\Daniel\\Downloads\\NovaClient-CrackedByDexter.jar",
+  "engines": {
+    "vineflower": {
+      "files": 882,
+      "compilable_files": 2,
+      "name_invalid_files": 880,
+      "ok": false,
+      "failed": false,
+      "rc": 1,
+      "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+      "clean_files": 2,
+      "source_error_files": 0,
+      "source_clean_ratio": 1.0,
+      "dependency_error_files": 1,
+      "classes_emitted": 0,
+      "samples": [
+        {
+          "file": "boot/Boot.java",
+          "line": 7,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 8,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 9,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api.entrypoint does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 11,
+          "key": "compiler.err.cant.resolve",
+          "message": "cannot find symbol   symbol: class PreLaunchEntrypoint",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 18,
+          "key": "compiler.err.cant.resolve.location",
+          "message": "cannot find symbol   symbol:   variable FabricLoader   location: class boot.Boot",
+          "kind": "dependency"
+        }
+      ],
+      "by_key": {
+        "compiler.err.doesnt.exist": 3,
+        "compiler.err.cant.resolve.location": 2,
+        "compiler.err.cant.resolve": 1
+      },
+      "verify_seconds": 1.86
+    },
+    "cfr": {
+      "files": 882,
+      "compilable_files": 2,
+      "name_invalid_files": 880,
+      "ok": false,
+      "failed": false,
+      "rc": 1,
+      "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+      "clean_files": 2,
+      "source_error_files": 0,
+      "source_clean_ratio": 1.0,
+      "dependency_error_files": 1,
+      "classes_emitted": 0,
+      "samples": [
+        {
+          "file": "boot/Boot.java",
+          "line": 15,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 16,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 17,
+          "key": "compiler.err.doesnt.exist",
+          "message": "package net.fabricmc.loader.api.entrypoint does not exist",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 20,
+          "key": "compiler.err.cant.resolve",
+          "message": "cannot find symbol   symbol: class PreLaunchEntrypoint",
+          "kind": "dependency"
+        },
+        {
+          "file": "boot/Boot.java",
+          "line": 27,
+          "key": "compiler.err.cant.resolve.location",
+          "message": "cannot find symbol   symbol:   variable FabricLoader   location: class boot.Boot",
+          "kind": "dependency"
+        }
+      ],
+      "by_key": {
+        "compiler.err.doesnt.exist": 3,
+        "compiler.err.cant.resolve.location": 2,
+        "compiler.err.cant.resolve": 1
+      },
+      "verify_seconds": 1.828
+    },
+    "procyon": {
+      "files": 311,
+      "compilable_files": 0,
+      "name_invalid_files": 311,
+      "ok": false,
+      "failed": false,
+      "rc": null,
+      "compiler": null,
+      "clean_files": 0,
+      "source_error_files": 0,
+      "source_clean_ratio": 0.0,
+      "dependency_error_files": 0,
+      "classes_emitted": 0,
+      "samples": [],
+      "by_key": {},
+      "verify_seconds": 0.078
+    },
+    "jadx": {
+      "files": 820,
+      "compilable_files": 820,
+      "name_invalid_files": 0,
+      "ok": false,
+      "failed": false,
+      "rc": 1,
+      "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+      "clean_files": 814,
+      "source_error_files": 6,
+      "source_clean_ratio": 0.9927,
+      "dependency_error_files": 0,
+      "classes_emitted": 0,
+      "samples": [
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 8,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 9,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 156,
+          "key": "compiler.err.initializer.not.allowed",
+          "message": "initializers not allowed in interfaces",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129.java",
+          "line": 4643,
+          "key": "compiler.err.illegal.start.of.expr",
+          "message": "illegal start of expression",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129.java",
+          "line": 4643,
+          "key": "compiler.err.illegal.start.of.expr",
+          "message": "illegal start of expression",
+          "kind": "source"
+        }
+      ],
+      "by_key": {
+        "compiler.err.expected": 8,
+        "compiler.err.illegal.start.of.expr": 8,
+        "compiler.err.initializer.not.allowed": 2
+      },
+      "verify_seconds": 6.328
+    }
+  }
+}

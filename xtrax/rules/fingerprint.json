@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "note": "Marker rules are label tests over tokens the jar carries. Each rule names where the marker was observed; a rule without an observation is a hypothesis and is weighted as one.",
+  "rules": [
+    {
+      "id": "zkm",
+      "label": "Zelix KlassMaster",
+      "weight": 95,
+      "source": "observed: NovaClient-CrackedByDexter.jar carries the string constant ZKM; ZelixKlassMaster-27 generator is on disk",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "ZKM" },
+        { "kind": "string_contains", "pattern": "Zelix" },
+        { "kind": "class_prefix", "pattern": "ZKM/" },
+        { "kind": "attr_equals", "pattern": "ZKM" }
+      ]
+    },
+    {
+      "id": "qprotect",
+      "label": "qProtect",
+      "weight": 95,
+      "source": "observed: CorzClientV2.jar carries the string constant qProtect; JavaDeobfuscator ships qProtectStringTransformer",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "qProtect" },
+        { "kind": "class_contains", "pattern": "qProtect" }
+      ]
+    },
+    {
+      "id": "allatori",
+      "label": "Allatori",
+      "weight": 85,
+      "source": "observed: Allatori watermark strings appear in obfuscated output; JavaDeobfuscator ships AllatoriStringTransformer",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "Allatori" },
+        { "kind": "string_contains", "pattern": "allatori" },
+        { "kind": "class_contains", "pattern": "Allatori" }
+      ]
+    },
+    {
+      "id": "stringfog",
+      "label": "StringFog",
+      "weight": 85,
+      "source": "StringFog embeds its own name in generated decryptor classes",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "StringFog" },
+        { "kind": "class_contains", "pattern": "StringFog" }
+      ]
+    },
+    {
+      "id": "branchlock",
+      "label": "Branchlock",
+      "weight": 70,
+      "source": "hypothesis: generator package is net.branchlock; output retention of the package is not yet confirmed against branchlock4-4.1.7-all.jar",
+      "evidence": [
+        { "kind": "class_prefix", "pattern": "net/branchlock" },
+        { "kind": "class_contains", "pattern": "branchlock" },
+        { "kind": "string_contains", "pattern": "Branchlock" }
+      ]
+    },
+    {
+      "id": "skidfuscator",
+      "label": "Skidfuscator",
+      "weight": 60,
+      "source": "hypothesis: generator package is dev.skidfuscator; skidfuscator 2.0.11 jar is on disk for a corpus run",
+      "evidence": [
+        { "kind": "class_prefix", "pattern": "dev/skidfuscator" },
+        { "kind": "class_contains", "pattern": "skidfuscator" },
+        { "kind": "string_contains", "pattern": "skidfuscator" }
+      ]
+    },
+    {
+      "id": "bozar",
+      "label": "Bozar",
+      "weight": 45,
+      "source": "hypothesis: BReversed detects Bozar by control-flow shape, not by a marker string; this rule only catches a stray name",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "Bozar" },
+        { "kind": "class_contains", "pattern": "Bozar" },
+        { "kind": "attr_contains", "pattern": "Bozar" }
+      ]
+    },
+    {
+      "id": "scuti",
+      "label": "Scuti",
+      "weight": 45,
+      "source": "hypothesis: BReversed detects Scuti by string, number and flow transformers; this rule only catches a stray name",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "Scuti" },
+        { "kind": "class_contains", "pattern": "Scuti" },
+        { "kind": "attr_contains", "pattern": "Scuti" }
+      ]
+    },
+    {
+      "id": "jnic",
+      "label": "jNIC native protection",
+      "weight": 75,
+      "source": "jNIC loads a native library and exposes a JNICLoader class; BReversed ships a JNIC detector",
+      "evidence": [
+        { "kind": "class_contains", "pattern": "jnic" },
+        { "kind": "class_contains", "pattern": "JNIC" },
+        { "kind": "string_contains", "pattern": "jnic" }
+      ]
+    },
+    {
+      "id": "radon",
+      "label": "Radon",
+      "weight": 60,
+      "source": "hypothesis: Radon leaves its name in generated string decryptors",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "radon" },
+        { "kind": "string_contains", "pattern": "Radon" }
+      ]
+    },
+    {
+      "id": "dasho",
+      "label": "DashO",
+      "weight": 75,
+      "source": "JavaDeobfuscator ships DashoStringTransformer; DashO leaves its name in generated decryptors",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "DashO" },
+        { "kind": "class_contains", "pattern": "dasho" }
+      ]
+    },
+    {
+      "id": "superblaubeere27",
+      "label": "SuperBlaubeere27",
+      "weight": 80,
+      "source": "JavaDeobfuscator ships SuperBlaubeere27StringTransformer",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "SuperBlaubeere27" },
+        { "kind": "class_contains", "pattern": "SuperBlaubeere27" }
+      ]
+    },
+    {
+      "id": "alpheratzteam",
+      "label": "AlpheratzTeam",
+      "weight": 80,
+      "source": "JavaDeobfuscator ships AlpheratzTeamStringTransformer",
+      "evidence": [
+        { "kind": "string_contains", "pattern": "AlpheratzTeam" },
+        { "kind": "class_contains", "pattern": "AlpheratzTeam" }
+      ]
+    },
+    {
+      "id": "paramorphism",
+      "label": "Paramorphism",
+      "weight": 70,
+      "source": "hypothesis: Paramorphism names its runtime classes after itself",
+      "evidence": [
+        { "kind": "class_contains", "pattern": "paramorphism" },
+        { "kind": "string_contains", "pattern": "paramorphism" }
+      ]
+    },
+    {
+      "id": "proguard",
+      "label": "ProGuard/R8 rename",
+      "weight": 30,
+      "source": "ProGuard and R8 do not watermark; this is a rename-shape guess only",
+      "evidence": [
+        { "kind": "manifest_value_contains", "pattern": "proguard" },
+        { "kind": "manifest_value_contains", "pattern": "ProGuard" }
+      ]
+    }
+  ]
+}

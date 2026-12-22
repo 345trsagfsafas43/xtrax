@@ -1,0 +1,217 @@
+﻿[
+    {
+        "path":  "vendor\\jars\\arthas-bin-4.3.6.zip",
+        "kb":  16805,
+        "sha256":  "ee587dfa745e2374c6f3d96e21ce14d2b2ba3686141349075291864716f2130c"
+    },
+    {
+        "path":  "vendor\\jars\\asm-9.10.1.jar",
+        "kb":  123.2,
+        "sha256":  "ed825d10ab1399c8c0cb669e688cf0c8c82629b4c8399b58352b68e92ca10fcb"
+    },
+    {
+        "path":  "vendor\\jars\\asm-analysis-9.10.1.jar",
+        "kb":  34.3,
+        "sha256":  "dede75a21306b65974ecd8f87114ff6970f09fb794157a4ca09ab25c888c2bfc"
+    },
+    {
+        "path":  "vendor\\jars\\asm-commons-9.10.1.jar",
+        "kb":  73.1,
+        "sha256":  "6d0abefb7cbf972ea16edb37ec14835372505063a45f976ab7ea889ed9497895"
+    },
+    {
+        "path":  "vendor\\jars\\asm-tree-9.10.1.jar",
+        "kb":  50.7,
+        "sha256":  "3dfb0d5b6a106cd40b5b250e39935fbf2f927f4477546a5369a3ac609cf0506b"
+    },
+    {
+        "path":  "vendor\\jars\\asm-util-9.10.1.jar",
+        "kb":  93.4,
+        "sha256":  "1bb99d091fba2597dc6d51193e9bbcf0d8447e7ed96bd8f0198b18152f09655c"
+    },
+    {
+        "path":  "vendor\\jars\\byte-buddy-1.18.17.jar",
+        "kb":  4554.5,
+        "sha256":  "bb78cc9d290d13e27e86fe89fb171521516a33c9822a528c0f151bece5790276"
+    },
+    {
+        "path":  "vendor\\jars\\byte-buddy-agent-1.18.17.jar",
+        "kb":  284.6,
+        "sha256":  "4d72f491b272f461d9476018aada019fa366ddb07a6feece9340bb5b5ab64bdd"
+    },
+    {
+        "path":  "vendor\\jars\\byteman-4.0.27-bin.zip",
+        "kb":  1129.9,
+        "sha256":  "729418b94bf7b2499861b7a69a9ecf38374127edb76bf5639e6091afe9463cee"
+    },
+    {
+        "path":  "vendor\\jars\\cfr-0.152.jar",
+        "kb":  2111.6,
+        "sha256":  "f686e8f3ded377d7bc87d216a90e9e9512df4156e75b06c655a16648ae8765b2"
+    },
+    {
+        "path":  "vendor\\jars\\jacoco-0.8.16.zip",
+        "kb":  4131.4,
+        "sha256":  "a7b90535b30a7159dab62d8db0b276ed1f7bc73b7c2354d314503cd34b9c00ba"
+    },
+    {
+        "path":  "vendor\\jars\\JavaDeobfuscator-1.0-SNAPSHOT.jar",
+        "kb":  53.1,
+        "sha256":  "c5221a641db3c335bbd9fa3e1987e1ca516ad0d3f3e1fc604e3e1b83e9981eb3"
+    },
+    {
+        "path":  "vendor\\jars\\jbse-0.12.0-SNAPSHOT-shaded.jar",
+        "kb":  10348.9,
+        "sha256":  "556fc00fa3dd1761cd801cd725ec417de3560309e398bba8dd4f24e1256260ea"
+    },
+    {
+        "path":  "vendor\\jars\\sandbox-agent-1.4.0.jar",
+        "kb":  9.4,
+        "sha256":  "c0fd9f76bb13f468e0e47152ddc4fa12cec0b9610f07592752d638569df92a38"
+    },
+    {
+        "path":  "vendor\\jars\\sandbox-api-1.4.0.jar",
+        "kb":  85.5,
+        "sha256":  "eed00bb3c85baac58560422af3b3ec8e2f311f8d144d5d30c921b84201f93c50"
+    },
+    {
+        "path":  "vendor\\jars\\sandbox-core-1.4.0.jar",
+        "kb":  198.5,
+        "sha256":  "eca2afaf036409b9022e8081d158669030894e5f17e181eb808c424b0bba027f"
+    },
+    {
+        "path":  "vendor\\jars\\sandbox-spy-1.4.0.jar",
+        "kb":  8.7,
+        "sha256":  "2c97e516c225b609f5938ec30de77ff957ddb5accbcdd23bed618011671c1d6f"
+    },
+    {
+        "path":  "vendor\\jars\\skidfuscator-2.0.11.jar",
+        "kb":  14509.1,
+        "sha256":  "8d5bc1f6854995495a8451417cf5235a31a56d20fc4ce6079b19963ed84c49d9"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.analysis.interprocedural-4.0.0.jar",
+        "kb":  37.6,
+        "sha256":  "20016589d74c27b6b879cbfad6bc569c39c6356fce7943460cf9ec420c3f9683"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.analysis.intraprocedural-4.0.0.jar",
+        "kb":  39.7,
+        "sha256":  "6ae05ff904964468b68be4d6890cafabfd2123717bf1b6164dd5dea35f595a13"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.apk.frontend-4.0.0.jar",
+        "kb":  170.4,
+        "sha256":  "af3167b17fb961ee7dbd8ef7b1b90decdf46d2b25bdce7fee1bfea21a2ab91ca"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.callgraph-4.0.0.jar",
+        "kb":  124.5,
+        "sha256":  "0724da7292d659a02e35602067a4b088cf2dc75fb91261d9ef409f3742fe9fb4"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.codepropertygraph-4.0.0.jar",
+        "kb":  49.7,
+        "sha256":  "91d4da48926f7c50cf1097d1eedd2d49b60985feb6b238c48aca09c329828421"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.core-4.0.0.jar",
+        "kb":  466,
+        "sha256":  "08218e976dafad473805ebd0384ec0c420c55d4089eaece0eb07764f57a03e6a"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.examples-4.0.0.jar",
+        "kb":  2.3,
+        "sha256":  "8c438c1242daa727e492aaf517aec4f470d3ee69b0081290a9166fb8114e179a"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.interceptors-4.0.0.jar",
+        "kb":  125.3,
+        "sha256":  "20fc9d73bd2cc78659b9ed9243f319dfb37f5117012136e4a7a98b3cb35665c9"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.java.bytecode.frontend-4.0.0.jar",
+        "kb":  131.3,
+        "sha256":  "83ccea37b33d6321a75e61112d01b0aa4c024a67bcd7d06806678333459cc29f"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.java.core-4.0.0.jar",
+        "kb":  138.6,
+        "sha256":  "3d98def47f7de328df9f2d64868bed2075b09ee3c421d19259defd02ff0d3deb"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.jimple.frontend-4.0.0.jar",
+        "kb":  162.6,
+        "sha256":  "2d1bb59d25407492297a822765dcb8ef432d57bc6934a991e3799ee7a0a788c1"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.qilin-4.0.0.jar",
+        "kb":  645.4,
+        "sha256":  "f8dd197e6954589ca6fea0131ec01dc046f3868a07cf6b22000215f53e1b1f64"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.report-4.0.0.jar",
+        "kb":  1.8,
+        "sha256":  "4e265df1bb62eb604c01ed33daa9e900900f6d3dead879e67f79785fe25a9e67"
+    },
+    {
+        "path":  "vendor\\jars\\sootup.spark-4.0.0.jar",
+        "kb":  88.3,
+        "sha256":  "c26f6294deb9d334d04bb630ab0afb8d6b064f495f4eb62fabcef20db24e8bba"
+    },
+    {
+        "path":  "vendor\\jars\\vineflower-1.12.0.jar",
+        "kb":  1595.6,
+        "sha256":  "1dfcfe974395734fa467ce620661c7623d05ba83670de0529b1fbd63ff548b9d"
+    },
+    {
+        "path":  "vendor\\src\\Deobfuscator\\deobfuscator-api\\target\\deobfuscator-api-2.0-SNAPSHOT.jar",
+        "kb":  169,
+        "sha256":  "0c1694dd8db97dab69dd70d1eb85cefa5fbb96e28bc99c4ef1baeec38557f014"
+    },
+    {
+        "path":  "vendor\\src\\Deobfuscator\\deobfuscator-impl\\target\\deobfuscator-impl-2.0-SNAPSHOT.jar",
+        "kb":  7.6,
+        "sha256":  "cf4f69cca09414b1cbd747cb1fba3159ddbe5752ce6e18b568f7edc5109983c9"
+    },
+    {
+        "path":  "vendor\\src\\Deobfuscator\\deobfuscator-transformers\\target\\deobfuscator-transformers-2.0-SNAPSHOT.jar",
+        "kb":  228.3,
+        "sha256":  "2a5ef3eeed57c9b49c39a67d2ab017bdff2eae547c3fde6530d97dbc4baa128d"
+    },
+    {
+        "path":  "vendor\\src\\Deobfuscator\\reverse-engineering\\target\\reverse-engineering-2.0-SNAPSHOT.jar",
+        "kb":  199.1,
+        "sha256":  "58d29ae1c88e37f70ef341710b7dfd08f67d4372df58615dc8497b0a41d4a7e6"
+    },
+    {
+        "path":  "vendor\\src\\JavaDeobfuscator\\target\\JavaDeobfuscator-1.0-SNAPSHOT.jar",
+        "kb":  53.1,
+        "sha256":  "c5221a641db3c335bbd9fa3e1987e1ca516ad0d3f3e1fc604e3e1b83e9981eb3"
+    },
+    {
+        "path":  "vendor\\src\\BReversed\\app\\build\\libs\\app.jar",
+        "kb":  75.3,
+        "sha256":  "e9b66d2e7f6191c40ff978de1027f19de05403c525448488f5572afe07dd562f"
+    },
+    {
+        "path":  "vendor\\src\\ASMPlus\\asmplus-lib\\build\\libs\\asmplus-lib-1.5.0.jar",
+        "kb":  34.8,
+        "sha256":  "c4e6aefd6ba7bc8333e3f05e5f38d27cd266ec70becdf0199904d1a4e0d52dbd"
+    },
+    {
+        "path":  "vendor\\src\\jlib\\jlib-lib\\build\\libs\\jlib-lib-1.0.0.jar",
+        "kb":  5.8,
+        "sha256":  "26ac55db127ed5f3e4f47c92fb643a908f523ea1eac88abf24164e71a8f83784"
+    },
+    {
+        "path":  "vendor\\src\\jbse\\build\\libs\\jbse-0.12.0-SNAPSHOT-shaded.jar",
+        "kb":  10348.9,
+        "sha256":  "556fc00fa3dd1761cd801cd725ec417de3560309e398bba8dd4f24e1256260ea"
+    },
+    {
+        "path":  "vendor\\src\\Krakatau\\target\\release\\krak2.exe",
+        "kb":  3339.5,
+        "sha256":  "63af1d2394e3cc4a94815fda71de81543571a3f50d86c974d6eef0b3cf2f2ec9"
+    }
+]

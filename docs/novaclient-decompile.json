@@ -1,0 +1,477 @@
+{
+  "stage": "decompile",
+  "jar": "C:\\Users\\Daniel\\Downloads\\NovaClient-CrackedByDexter.jar",
+  "sha256": "6e142fade57e04cb45ba30103561e7dc9f9d84cea66005d4c2491ecb87f9a6b6",
+  "cascade_order": [
+    "vineflower",
+    "cfr",
+    "procyon",
+    "jadx"
+  ],
+  "engines": [
+    {
+      "engine": "vineflower",
+      "label": "Vineflower 1.12.0",
+      "ran": true,
+      "cached": true,
+      "rc": 0,
+      "timed_out": false,
+      "files": 882,
+      "verify": {
+        "files": 882,
+        "ok": false,
+        "failed": false,
+        "rc": 1,
+        "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+        "clean_files": 876,
+        "source_error_files": 6,
+        "source_clean_ratio": 0.9932,
+        "dependency_error_files": 0,
+        "classes_emitted": 0
+      },
+      "source_error_files": [
+        "911/911/911/911$0151.java",
+        "911/911/911/911$0152.java",
+        "911/911/911/911$0153.java",
+        "911/911/911/911$0154.java",
+        "911/911/911/911$0155.java",
+        "911/911/911/911$0156.java"
+      ],
+      "dependency_error_files": [],
+      "by_key": {
+        "compiler.err.expected": 72,
+        "compiler.err.not.stmt": 24,
+        "compiler.err.expected2": 3,
+        "compiler.err.else.without.if": 1
+      },
+      "samples": [
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 1,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 3,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 12,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 16,
+          "key": "compiler.err.expected",
+          "message": "';' expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0152.java",
+          "line": 1,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0152.java",
+          "line": 17,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0153.java",
+          "line": 1,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0153.java",
+          "line": 3,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        }
+      ],
+      "stderr_tail": "ERROR: Statement cannot be decomposed although reducible!\nERROR: Statement cannot be decomposed although reducible!\nERROR: Statement cannot be decomposed although reducible!\nERROR: Statement cannot be decomposed although reducible!\nERROR: Statement cannot be decomposed although reducible!\nERROR: Sta...",
+      "seconds": 0
+    },
+    {
+      "engine": "cfr",
+      "label": "CFR 0.152",
+      "ran": true,
+      "cached": true,
+      "rc": 0,
+      "timed_out": false,
+      "files": 882,
+      "verify": {
+        "files": 882,
+        "ok": false,
+        "failed": false,
+        "rc": 1,
+        "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+        "clean_files": 876,
+        "source_error_files": 6,
+        "source_clean_ratio": 0.9932,
+        "dependency_error_files": 0,
+        "classes_emitted": 0
+      },
+      "source_error_files": [
+        "911/911/911/911$0151.java",
+        "911/911/911/911$0152.java",
+        "911/911/911/911$0153.java",
+        "911/911/911/911$0154.java",
+        "911/911/911/911$0155.java",
+        "911/911/911/911$0156.java"
+      ],
+      "dependency_error_files": [],
+      "by_key": {
+        "compiler.err.expected": 68,
+        "compiler.err.not.stmt": 15,
+        "compiler.err.invalid.meth.decl.ret.type.req": 12,
+        "compiler.err.expected2": 3,
+        "compiler.err.illegal.start.of.type": 2
+      },
+      "samples": [
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 12,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 14,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 26,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 28,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 28,
+          "key": "compiler.err.expected",
+          "message": "'(' expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 28,
+          "key": "compiler.err.invalid.meth.decl.ret.type.req",
+          "message": "invalid method declaration; return type required",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 30,
+          "key": "compiler.err.expected",
+          "message": "';' expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0152.java",
+          "line": 18,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        }
+      ],
+      "stderr_tail": "",
+      "seconds": 0
+    },
+    {
+      "engine": "procyon",
+      "label": "Procyon 0.6.0",
+      "ran": true,
+      "cached": true,
+      "rc": 4294967295,
+      "timed_out": false,
+      "files": 311,
+      "verify": {
+        "files": 311,
+        "ok": false,
+        "failed": false,
+        "rc": 1,
+        "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+        "clean_files": 305,
+        "source_error_files": 6,
+        "source_clean_ratio": 0.9807,
+        "dependency_error_files": 0,
+        "classes_emitted": 0
+      },
+      "source_error_files": [
+        "911/911/911/911$0151.java",
+        "911/911/911/911$0152.java",
+        "911/911/911/911$0153.java",
+        "911/911/911/911$0154.java",
+        "911/911/911/911$0155.java",
+        "911/911/911/911$0156.java"
+      ],
+      "dependency_error_files": [],
+      "by_key": {
+        "compiler.err.expected": 71,
+        "compiler.err.not.stmt": 13,
+        "compiler.err.invalid.meth.decl.ret.type.req": 11,
+        "compiler.err.expected2": 3,
+        "compiler.err.illegal.start.of.type": 2
+      },
+      "samples": [
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 5,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 9,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 16,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 19,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 19,
+          "key": "compiler.err.expected",
+          "message": "'(' expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 19,
+          "key": "compiler.err.invalid.meth.decl.ret.type.req",
+          "message": "invalid method declaration; return type required",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0151.java",
+          "line": 21,
+          "key": "compiler.err.expected",
+          "message": "';' expected",
+          "kind": "source"
+        },
+        {
+          "file": "911/911/911/911$0152.java",
+          "line": 5,
+          "key": "compiler.err.expected",
+          "message": "<identifier> expected",
+          "kind": "source"
+        }
+      ],
+      "stderr_tail": "Decompiling 911/911/911/911$0151...\nDecompiling 911/911/911/911$0152...\nDecompiling 911/911/911/911$0153...\nDecompiling 911/911/911/911$0154...\nDecompiling 911/911/911/911$0155...\nDecompiling 911/911/911/911$0156...\nDecompiling 911/911/911/911$0157...\nDecompiling 911/911/911/911$0158...\nDecompiling ...",
+      "seconds": 0
+    },
+    {
+      "engine": "jadx",
+      "label": "jadx 1.5.7",
+      "ran": true,
+      "cached": true,
+      "rc": 3,
+      "timed_out": false,
+      "files": 820,
+      "verify": {
+        "files": 820,
+        "ok": false,
+        "failed": false,
+        "rc": 1,
+        "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+        "clean_files": 814,
+        "source_error_files": 6,
+        "source_clean_ratio": 0.9927,
+        "dependency_error_files": 0,
+        "classes_emitted": 0
+      },
+      "source_error_files": [
+        "sources/p000911/p001911/C911$0129$911$0111.java",
+        "sources/p000911/p001911/C911$0129.java",
+        "sources/p000911/p001911/C911$0144.java",
+        "sources/p000911/p001911/C911$0339.java",
+        "sources/p000911/p001911/C911$0559.java",
+        "sources/p000911/p001911/C911$0815.java"
+      ],
+      "dependency_error_files": [],
+      "by_key": {
+        "compiler.err.expected": 8,
+        "compiler.err.illegal.start.of.expr": 8,
+        "compiler.err.initializer.not.allowed": 2
+      },
+      "samples": [
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 8,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 9,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129$911$0111.java",
+          "line": 156,
+          "key": "compiler.err.initializer.not.allowed",
+          "message": "initializers not allowed in interfaces",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129.java",
+          "line": 4643,
+          "key": "compiler.err.illegal.start.of.expr",
+          "message": "illegal start of expression",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129.java",
+          "line": 4643,
+          "key": "compiler.err.illegal.start.of.expr",
+          "message": "illegal start of expression",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0129.java",
+          "line": 4643,
+          "key": "compiler.err.expected",
+          "message": ": expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0144.java",
+          "line": 6,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        },
+        {
+          "file": "sources/p000911/p001911/C911$0144.java",
+          "line": 7,
+          "key": "compiler.err.expected",
+          "message": "= expected",
+          "kind": "source"
+        }
+      ],
+      "stderr_tail": "INFO  - loading ...\nWARN  - Unknown java class attribute type: Record\nWARN  - Unknown java class attribute type: Record\nWARN  - Unknown java class attribute type: Record\nWARN  - Unknown java class attribute type: Record\nWARN  - Unknown java class attribute type: Record\nWARN  - Unknown java class att...",
+      "seconds": 0
+    }
+  ],
+  "merged": {
+    "dir": "C:\\Users\\Daniel\\Downloads\\jarforge\\work\\runs\\6e142fade57e04cb\\src",
+    "files": 876,
+    "verify": {
+      "files": 876,
+      "compilable_files": 2,
+      "name_invalid_files": 874,
+      "ok": false,
+      "failed": false,
+      "rc": 1,
+      "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+      "clean_files": 2,
+      "source_error_files": 0,
+      "source_clean_ratio": 1.0,
+      "dependency_error_files": 1,
+      "classes_emitted": 0
+    },
+    "samples": [
+      {
+        "file": "boot/Boot.java",
+        "line": 7,
+        "key": "compiler.err.doesnt.exist",
+        "message": "package net.fabricmc.loader.api does not exist",
+        "kind": "dependency"
+      },
+      {
+        "file": "boot/Boot.java",
+        "line": 8,
+        "key": "compiler.err.doesnt.exist",
+        "message": "package net.fabricmc.loader.api does not exist",
+        "kind": "dependency"
+      },
+      {
+        "file": "boot/Boot.java",
+        "line": 9,
+        "key": "compiler.err.doesnt.exist",
+        "message": "package net.fabricmc.loader.api.entrypoint does not exist",
+        "kind": "dependency"
+      },
+      {
+        "file": "boot/Boot.java",
+        "line": 11,
+        "key": "compiler.err.cant.resolve",
+        "message": "cannot find symbol   symbol: class PreLaunchEntrypoint",
+        "kind": "dependency"
+      },
+      {
+        "file": "boot/Boot.java",
+        "line": 18,
+        "key": "compiler.err.cant.resolve.location",
+        "message": "cannot find symbol   symbol:   variable FabricLoader   location: class boot.Boot",
+        "kind": "dependency"
+      },
+      {
+        "file": "boot/Boot.java",
+        "line": 20,
+        "key": "compiler.err.cant.resolve.location",
+        "message": "cannot find symbol   symbol:   class ModContainer   location: class boot.Boot",
+        "kind": "dependency"
+      }
+    ]
+  },
+  "chosen": {
+    "vineflower": 876,
+    "cfr": 0,
+    "procyon": 0,
+    "jadx": 0
+  },
+  "jar_classes": 882,
+  "unresolved_classes": 6,
+  "unresolved_sample": [
+    "911/911/911/911$0151",
+    "911/911/911/911$0152",
+    "911/911/911/911$0153",
+    "911/911/911/911$0154",
+    "911/911/911/911$0155",
+    "911/911/911/911$0156"
+  ],
+  "seconds": 12.375
+}

@@ -1,0 +1,40 @@
+{
+  "input": "C:/Users/Daniel/Downloads/jarforge/corpus/plain/sample.jar",
+  "output": "C:/Users/Daniel/Downloads/jarforge/corpus/branchlock/sample-bl.jar",
+  "libraries": [],
+  "demo": false,
+  "android": false,
+  "debug_mode": false,
+  "general": {
+    "name_iterator": "alphanumeric",
+    "remove_empty_directories": true,
+    "no_watermark": true,
+    "no_compress": false,
+    "disable_class_limit": true,
+    "load_inner_jars": false
+  },
+  "tasks": {
+    "strings": {
+      "enabled": true
+    },
+    "numbers": {
+      "enabled": true
+    },
+    "flow": {
+      "enabled": true
+    },
+    "scramble": {
+      "enabled": true
+    },
+    "rename": {
+      "enabled": true,
+      "create_packages": true
+    },
+    "debug-remover": {
+      "enabled": true
+    },
+    "shuffle": {
+      "enabled": true
+    }
+  }
+}

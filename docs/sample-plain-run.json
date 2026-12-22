@@ -1,0 +1,133 @@
+{
+  "stage": "run",
+  "jar": "C:\\Users\\Daniel\\Downloads\\jarforge-mt\\corpus\\plain\\sample.jar",
+  "sha256": "d8d495ed331e91d3ba5bf2594927e00584a2a8f0e4360d60d7e45cd219c17273",
+  "fingerprint": {
+    "family": "unmarked",
+    "label": "no marker found",
+    "confidence": 0.2,
+    "markers": [],
+    "tags": [],
+    "classes": 7,
+    "newest_jdk": "8"
+  },
+  "decompile": {
+    "engines": [
+      {
+        "engine": "vineflower",
+        "ran": true,
+        "cached": false,
+        "files": 5,
+        "verify": {
+          "files": 5,
+          "compilable_files": 5,
+          "name_invalid_files": 0,
+          "ok": false,
+          "failed": false,
+          "rc": 1,
+          "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+          "clean_files": 4,
+          "source_error_files": 1,
+          "source_clean_ratio": 0.8,
+          "dependency_error_files": 0,
+          "classes_emitted": 3
+        },
+        "seconds": 25.234
+      },
+      {
+        "engine": "cfr",
+        "ran": true,
+        "cached": false,
+        "files": 5,
+        "verify": {
+          "files": 5,
+          "compilable_files": 5,
+          "name_invalid_files": 0,
+          "ok": true,
+          "failed": false,
+          "rc": 0,
+          "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+          "clean_files": 5,
+          "source_error_files": 0,
+          "source_clean_ratio": 1.0,
+          "dependency_error_files": 0,
+          "classes_emitted": 7
+        },
+        "seconds": 22.109
+      },
+      {
+        "engine": "procyon",
+        "ran": true,
+        "cached": false,
+        "files": 5,
+        "verify": {
+          "files": 5,
+          "compilable_files": 5,
+          "name_invalid_files": 0,
+          "ok": true,
+          "failed": false,
+          "rc": 0,
+          "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+          "clean_files": 5,
+          "source_error_files": 0,
+          "source_clean_ratio": 1.0,
+          "dependency_error_files": 0,
+          "classes_emitted": 7
+        },
+        "seconds": 28.187
+      },
+      {
+        "engine": "jadx",
+        "ran": true,
+        "cached": false,
+        "files": 5,
+        "verify": {
+          "files": 5,
+          "compilable_files": 5,
+          "name_invalid_files": 0,
+          "ok": true,
+          "failed": false,
+          "rc": 0,
+          "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+          "clean_files": 5,
+          "source_error_files": 0,
+          "source_clean_ratio": 1.0,
+          "dependency_error_files": 0,
+          "classes_emitted": 7
+        },
+        "seconds": 29.437
+      }
+    ],
+    "merged": {
+      "dir": "C:\\Users\\Daniel\\Downloads\\jarforge-mt\\work\\runs\\d8d495ed331e91d3\\src",
+      "files": 5,
+      "verify": {
+        "files": 5,
+        "compilable_files": 5,
+        "name_invalid_files": 0,
+        "ok": true,
+        "failed": false,
+        "rc": 0,
+        "compiler": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot\\bin\\javac.exe",
+        "clean_files": 5,
+        "source_error_files": 0,
+        "source_clean_ratio": 1.0,
+        "dependency_error_files": 0,
+        "classes_emitted": 7
+      },
+      "samples": []
+    },
+    "chosen": {
+      "vineflower": 4,
+      "cfr": 1,
+      "procyon": 0,
+      "jadx": 0
+    },
+    "unresolved_classes": 0
+  },
+  "artifacts": {
+    "work_dir": "C:\\Users\\Daniel\\Downloads\\jarforge-mt\\work\\runs\\d8d495ed331e91d3",
+    "merged_src": "C:\\Users\\Daniel\\Downloads\\jarforge-mt\\work\\runs\\d8d495ed331e91d3\\src"
+  },
+  "seconds": 38.75
+}

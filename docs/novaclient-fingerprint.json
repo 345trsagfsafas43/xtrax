@@ -1,0 +1,203 @@
+{
+  "stage": "fingerprint",
+  "jar": "C:\\Users\\Daniel\\Downloads\\NovaClient-CrackedByDexter.jar",
+  "sha256": "6e142fade57e04cb45ba30103561e7dc9f9d84cea66005d4c2491ecb87f9a6b6",
+  "size": 115728138,
+  "size_human": "110.4 MB",
+  "seconds": 5.313,
+  "archive": {
+    "entries": 2078,
+    "classes": 882,
+    "resources": 1135,
+    "multi_release_classes": 0,
+    "nested_archives": [],
+    "encrypted_entries": [],
+    "encrypted_entry_count": 0,
+    "manifest": {
+      "Manifest-Version": "1.0",
+      "Fabric-Jar-Type": "classes",
+      "Fabric-Loom-Mixin-Remap-Type": "mixin",
+      "Fabric-Gradle-Version": "9.5.0",
+      "Fabric-Loom-Version": "1.17.20",
+      "Fabric-Mixin-Compile-Extensions-Version": "0.6.0",
+      "Fabric-Minecraft-Version": "1.21.11",
+      "Fabric-Tiny-Remapper-Version": "0.14.0",
+      "Fabric-Loader-Version": "0.19.2",
+      "Fabric-Mixin-Version": "0.17.2+mixin.0.8.7",
+      "Fabric-Mixin-Group": "net.fabricmc",
+      "Fabric-Mapping-Namespace": "intermediary",
+      "Nova-Loader-Format": "2",
+      "Nova-Access": "aWQ9NjQzYWI3MDktMWZhOC00YjRjLTk1MDYtMjIwNDAwYzA4ZWJlCnRva2VuPTg4NjFhNDA3N2U4OTg2MWI0NjJlYTk4NTBiZGUyNTkwOTMzZThjYzlkNTc1YjBkYzk3NWI3YTE0YjBlZDIxOGQK"
+    }
+  },
+  "class_version": {
+    "histogram": {
+      "65": 882
+    },
+    "newest_major": 65,
+    "newest_jdk": "21"
+  },
+  "names": {
+    "shape": {
+      "single_char": 1,
+      "short_alnum": 1,
+      "numeric_package": 880,
+      "single_char_ratio": 0.001,
+      "short_alnum_ratio": 0.001
+    },
+    "top_packages": [
+      {
+        "name": "911/911",
+        "count": 795
+      },
+      {
+        "name": "911/911/911",
+        "count": 84
+      },
+      {
+        "name": "911",
+        "count": 1
+      },
+      {
+        "name": "boot",
+        "count": 1
+      },
+      {
+        "name": "dmp",
+        "count": 1
+      }
+    ],
+    "package_count": 5
+  },
+  "hierarchy": {
+    "top_superclasses": [
+      {
+        "name": "java/lang/Object",
+        "count": 407
+      },
+      {
+        "name": "java/lang/Record",
+        "count": 233
+      },
+      {
+        "name": "911/911/911$0229",
+        "count": 105
+      },
+      {
+        "name": "java/lang/Enum",
+        "count": 51
+      },
+      {
+        "name": "911/911/911$0460",
+        "count": 29
+      },
+      {
+        "name": "net/minecraft/class_437",
+        "count": 19
+      },
+      {
+        "name": "911/911/911$0571",
+        "count": 17
+      },
+      {
+        "name": "911/911/911$0226",
+        "count": 5
+      },
+      {
+        "name": "911/911/911$0285",
+        "count": 2
+      },
+      {
+        "name": "net/minecraft/class_1101",
+        "count": 2
+      }
+    ],
+    "classloaders": [],
+    "classloader_named": [],
+    "native_classes": [
+      "911/911"
+    ]
+  },
+  "attributes": [
+    {
+      "name": "SourceFile",
+      "count": 882
+    },
+    {
+      "name": "BootstrapMethods",
+      "count": 491
+    },
+    {
+      "name": "NestHost",
+      "count": 370
+    },
+    {
+      "name": "Record",
+      "count": 233
+    },
+    {
+      "name": "NestMembers",
+      "count": 168
+    },
+    {
+      "name": "RuntimeInvisibleAnnotations",
+      "count": 84
+    },
+    {
+      "name": "Signature",
+      "count": 76
+    },
+    {
+      "name": "InnerClasses",
+      "count": 15
+    },
+    {
+      "name": "RuntimeVisibleAnnotations",
+      "count": 2
+    },
+    {
+      "name": "Deprecated",
+      "count": 1
+    }
+  ],
+  "signals": [
+    {
+      "id": "zkm",
+      "label": "Zelix KlassMaster",
+      "weight": 95,
+      "source": "observed: NovaClient-CrackedByDexter.jar carries the string constant ZKM; ZelixKlassMaster-27 generator is on disk",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "ZKM",
+          "hits": 1
+        }
+      ]
+    }
+  ],
+  "tags": [
+    {
+      "id": "native-methods",
+      "label": "classes declare native methods",
+      "detail": 1,
+      "severity": "medium"
+    },
+    {
+      "id": "numeric-rename",
+      "label": "package segments are numeric",
+      "detail": 880,
+      "severity": "medium"
+    }
+  ],
+  "verdict": {
+    "family": "zkm",
+    "label": "Zelix KlassMaster",
+    "confidence": 0.95,
+    "markers": [
+      "zkm"
+    ]
+  },
+  "errors": [],
+  "error_count": 0,
+  "cached": false
+}

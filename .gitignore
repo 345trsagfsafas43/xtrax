@@ -1,0 +1,20 @@
+# Tool binaries, unpacked upstream sources, and generated state never enter git.
+tools/
+vendor/
+work/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Build leftovers from the JVM helper
+xtrax/java/*.class
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+.ruff_cache/
