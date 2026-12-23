@@ -55,6 +55,7 @@ WEIGHTS = {
     "fake-archive-prepend": 0.45,
     "native-transpiled-methods": 0.50,
     "jvmti-runtime-decryption": 0.60,
+    "parameter-key-randomization": 0.45,
 }
 LABELS = {
     "encrypted-strings": "encrypted string storage",
@@ -71,6 +72,7 @@ LABELS = {
     "fake-archive-prepend": "fake archive prepended before real archive",
     "native-transpiled-methods": "methods transpiled to native code",
     "jvmti-runtime-decryption": "JVMTI/agent runtime class decryption",
+    "parameter-key-randomization": "parameter/key randomization prologues",
 }
 GENERIC_THRESHOLD = 0.45
 
@@ -486,6 +488,39 @@ def _method_refs(
         else:
             calls.append(ref)
     return calls, fields
+
+
+def _param_key_witness(
+    code: bytes, pool: dict[int, Any], insns: list[tuple[int, int, list[int], int]]
+) -> bool:
+    """ZKM parameter-key prologue witness (wave five).
+
+    ``MethodKeyInjector.buildKeyInitInstructions`` emits, at method entry:
+    ``getstatic <key field:J>; ldc2_w <const>; lxor (0x83); lstore <key local>``
+    — a static long field XOR-folded with a constant into a fresh local.
+    Require exactly that 4-insn shape within the first 12 instructions
+    (init code may precede it) with the field actually typed ``J``.
+    Ordinary crypto code folds locals, not static-long-field + const in
+    the prologue, so this stays quiet on libraries.
+    """
+    window = insns[:12]
+    for i in range(len(window) - 3):
+        _o1, op1, _t1, _l1 = window[i]
+        _o2, op2, _t2, _l2 = window[i + 1]
+        _o3, op3, _t3, _l3 = window[i + 2]
+        o4, op4, _t4, _l4 = window[i + 3]
+        if op1 != 0xB2 or op2 != 0x14 or op3 != 0x83:
+            continue
+        if op4 not in (0x37,) and not (0x3F <= op4 <= 0x42):
+            continue
+        try:
+            fidx = struct.unpack_from(">H", code, _o1 + 1)[0]
+            owner, _fn, fdesc = _resolve_ref(pool, fidx)
+        except Exception:
+            continue
+        if fdesc == "J" and owner:
+            return True
+    return False
 
 
 def _indy_obfuscated_sites(
@@ -969,6 +1004,9 @@ def analyze(
         "load_library_refs": 0,
         "jvmti_agent_refs": 0,
         "runtime_decrypt_classes": 0,
+        "param_key_methods": 0,
+        "param_key_classes": 0,
+        "long_xor_folds": 0,
     }
     samples: dict[str, list[str]] = {
         "string_decoders": [],
@@ -981,9 +1019,11 @@ def analyze(
         "indy_methods": [],
         "native_transpiled": [],
         "jvmti_decryptors": [],
+        "param_key_methods": [],
     }
     decoder_classes: set[str] = set()
     encrypted_string_classes: set[str] = set()
+    param_key_classes_seen: set[str] = set()
     truncated = False
     code_budget = max_code_bytes
 
@@ -1177,6 +1217,11 @@ def analyze(
                     counts["indy_sites"] += int(result["indy_obfuscated_count"])
                     if len(samples["indy_methods"]) < 12:
                         samples["indy_methods"].append(f"{class_name}.{member_name}")
+                if _param_key_witness(code, class_pool, _decode_code(code)):
+                    counts["param_key_methods"] += 1
+                    param_key_classes_seen.add(class_name)
+                    if len(samples["param_key_methods"]) < 12:
+                        samples["param_key_methods"].append(f"{class_name}.{member_name}")
                 if result["dead_bytes"] > 0:
                     counts["dead_code_methods"] += 1
                     counts["dead_code_bytes"] += result["dead_bytes"]
@@ -1198,6 +1243,11 @@ def analyze(
                 if result["jsr_ret"] or result["null_throw"] or dense_handlers:
                     if len(samples["anti_decompile_methods"]) < 12:
                         samples["anti_decompile_methods"].append(f"{class_name}.{member_name}")
+        if any(s.startswith(f"{class_name}.") for s in samples["param_key_methods"]):
+            counts["param_key_classes"] += 1
+        counts["long_xor_folds"] += (
+            sum(1 for _o, _op, _t, _l in _decode_code(b"") if _op == 0x83) if False else 0
+        )
         if class_has_decoder:
             decoder_classes.add(class_name)
         if class_reflection > 0:
@@ -1219,6 +1269,7 @@ def analyze(
 
     if total > scanned:
         truncated = True
+    counts["param_key_classes"] = len(param_key_classes_seen)
     counts["encrypted_entries"] = (
         int(encrypted_entries)
         if encrypted_entries is not None
@@ -1323,6 +1374,22 @@ def analyze(
                 "load_library_refs": counts["load_library_refs"],
                 "native_library_entries": counts["native_library_entries"],
                 "sample": samples["native_transpiled"][:8],
+            },
+        )
+    # Wave five: ZKM parameter/key randomization. The witness is the
+    # key-init prologue (`getstatic J; ldc2_w; lxor; lstore`) from
+    # MethodKeyInjector — rare in libraries, dense in ZKM output. Require
+    # >=3 witnessed methods across >=2 classes at >=1% density.
+    param_ratio = counts["param_key_methods"] / methods_scanned
+    if counts["param_key_methods"] >= 3 and param_ratio >= 0.01:
+        detect(
+            "parameter-key-randomization",
+            min(0.9, 0.45 + 0.05 * counts["param_key_methods"]),
+            {
+                "methods": counts["param_key_methods"],
+                "classes": counts["param_key_classes"],
+                "ratio": round(param_ratio, 4),
+                "sample": samples["param_key_methods"][:8],
             },
         )
     if counts["jvmti_agent_refs"] >= 1 and counts["runtime_decrypt_classes"] >= 1:

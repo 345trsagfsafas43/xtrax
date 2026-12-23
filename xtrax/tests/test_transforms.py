@@ -77,6 +77,35 @@ def test_native_transpiled_methods_detected(tmp_path: Path) -> None:
     assert "native-transpiled-methods" in _detected_ids(result)
 
 
+def test_param_key_randomization_detected(tmp_path: Path) -> None:
+    """Wave five: ZKM MethodKeyInjector shape — static long field XOR-folded
+    with an ldc2_w constant into a local at method entry. Four witnessed
+    methods in one class must fire; libraries read zero (suite-wide)."""
+    src = tmp_path / "ParamProbe.java"
+    src.write_text(
+        "public class ParamProbe {\n"
+        "  static long KEY = 0x1234L;\n"
+        "  static long K2 = 0xABCDL;\n"
+        "  public static long m1() { long k = KEY ^ 0x55AA55AAL; return k; }\n"
+        "  public static long m2() { long k = K2 ^ 0x99CC99CCL; return k; }\n"
+        "  public static long m3() { long k = KEY ^ 0x11111111L; return k; }\n"
+        "  public static long m4() { long k = K2 ^ 0x22222222L; return k; }\n"
+        "}\n"
+    )
+    classes = tmp_path / "pc"
+    classes.mkdir()
+    subprocess.run(
+        [str(JDK21 / "javac.exe"), "-d", str(classes), str(src)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    jar = _compile_probe_jar(tmp_path, classes, "ParamProbe")
+    result = transforms.analyze(jar)
+    assert result["counts"]["param_key_methods"] >= 3
+    assert "parameter-key-randomization" in _detected_ids(result)
+
+
 def test_jvmti_runtime_decryption_detected(tmp_path: Path) -> None:
     """Wave four: CodeEncryptor+/JVMTI shape — Instrumentation transformer
     references mean classes arrive decrypted at runtime; dump is the
