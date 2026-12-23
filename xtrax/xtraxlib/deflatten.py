@@ -1,11 +1,18 @@
-"""Control-flow deflattening for dispatcher-flattened methods (prototype).
+"""Control-flow deflattening for dispatcher-flattened methods.
 
-Targets one conservative shape: a method whose body is a dispatcher loop
-(switch on a state local, case blocks ending in const-state-store + goto
-dispatcher). If the state graph is acyclic-through-dispatcher and every
-precondition verifies, blocks are emitted in successor order with the
-dispatcher/state machinery removed. Anything else is refused with a
-counted reason — never partially rewritten.
+Targets one shape: a method whose body is a dispatcher loop (switch on a
+state local, case blocks ending in const-state-store + goto dispatcher).
+
+v1 linearized only acyclic state graphs. v2 (``DEFLATTEN_VERSION = 2``)
+reconstructs cycles as real CFG edges: the dispatcher/state machinery is
+removed and each block's successor edge becomes an explicit goto (or
+fallthrough when the successor is emitted next), so loop backedges —
+including conditional exits expressed as state stores — survive as
+ordinary branches. Conditional branches *inside* a block are still
+refused (they are not dispatcher edges), as are interior targets,
+misaligned handlers, StackMapTables, and inconsistent stack depths at
+any block start across all incoming edges. Anything refused is counted
+with a reason — never partially rewritten.
 
 Preconditions (any failure refuses the whole method):
 * method has no StackMapTable (frames at offsets would misalign);
@@ -13,13 +20,9 @@ Preconditions (any failure refuses the whole method):
 * every branch target is a block start or the dispatcher;
 * no branch target strictly inside a block;
 * exception handler ranges align to block boundaries;
-* consistent stack depth at every block start across incoming edges;
-* state graph acyclic (topological order exists).
-
-This handles straight-line chains produced by flatteners/dispatcher
-obfuscators (ZKM-style flow). Loops whose backedge goes through the
-dispatcher are refused (``cyclic``) in v1 — they need real CFG
-reconstruction, not linearization.
+* consistent stack depth at every block start across incoming edges
+  (checked over the full successor graph, cycles included);
+* every block reachable from the entry block.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from typing import Any, Optional
 
 from . import patch, transforms
 
-DEFLATTEN_VERSION = 1
+DEFLATTEN_VERSION = 2
 
 _BRANCH_OPS = set(range(0x99, 0xA9)) | {0xC6, 0xC7}
 _GOTO_OPS = {0xA7, 0xC8}
@@ -270,8 +273,9 @@ def deflatten_method(
         cand = max((s for s in case_blocks if s <= off), default=None)
         return cand
 
-    # Successor analysis per case block.
-    successors: dict[int, Optional[int]] = {}
+    # Successor analysis per case block (lists: conditional terminators
+    # have two edges — branch target + state successor).
+    successors: dict[int, list[int]] = {}
     block_end_idx: dict[int, int] = {}  # last insn idx belonging to block (exclusive end)
     for bstart in case_blocks:
         bidx = by_off.get(bstart)
@@ -298,41 +302,62 @@ def deflatten_method(
         return None, None, info
     entry_block = state_of_target[entry_state]
 
-    # Topological order from entry_block following successors.
+    # v2: full successor graph (cycles allowed). Reachability from the
+    # entry block must cover every case block; emit order is DFS pre-order
+    # so backedges become backward gotos and forward edges short hops.
+    info["cyclic"] = False
     order: list[int] = []
     seen: set[int] = set()
-    cur: Optional[int] = entry_block
-    while cur is not None:
+    stack: list[int] = [entry_block]
+    # Iterative DFS preserving successor-first order (push reversed so the
+    # first-listed successor is visited first).
+    while stack:
+        cur = stack.pop()
         if cur in seen:
-            info["reason"] = "cyclic"
-            return None, None, info
+            continue
         seen.add(cur)
         order.append(cur)
-        cur = successors.get(cur)
+        for succ in reversed(successors.get(cur, [])):
+            if succ in seen:
+                info["cyclic"] = True
+            stack.append(succ)
     if set(order) != set(case_blocks):
         # Unreached blocks (dead states) — refuse: they may be reachable
         # via handlers we aligned but did not trace.
         info["reason"] = "unreached_blocks"
         return None, None, info
+    # Detect any backedge (successor emitted before this block).
+    for b in case_blocks:
+        for succ in successors.get(b, []):
+            if order.index(succ) < order.index(b):
+                info["cyclic"] = True
 
-    # Stack-depth consistency: simulate each block's net effect; entry
-    # block starts at depth = depth at dispatcher entry minus fallthrough
-    # effects... simpler: require every block's net effect to be 0 OR
-    # terminating (return), and entry depth 0 relative. We verify by
-    # walking the chain accumulating depths: each block must start at
-    # the depth the previous block ended with (single predecessor chain,
-    # acyclic => exactly one predecessor per block in chain order).
-    # Blocks on the chain: depth flows entry -> ... -> terminal.
-    depth = 0
+    # Stack-depth consistency over the full graph: every block must start
+    # at the same depth from every incoming edge. Propagate in DFS order;
+    # a block revisited with a different entry depth refuses the method.
+    entry_depth: dict[int, int] = {entry_block: 0}
     for bstart in order:
+        if bstart not in entry_depth:
+            info["reason"] = "depth_inconsistent"
+            return None, None, info
         bidx = by_off[bstart]
         end_idx = block_end_idx[bstart]
-        d = depth
+        d = entry_depth[bstart]
         for j in range(bidx, end_idx):
             _o, op, _t, _l = insns[j]
             if op in _RETURN_OPS or op in _GOTO_OPS:
                 # Terminators were stripped/validated by successor
                 # analysis; they do not participate in depth flow.
+                break
+            if op in _BRANCH_OPS:
+                # Conditional terminator (v2 two-edge shape): pops its
+                # operands (2 for if_icmp*, 1 for if*) and ends the block's
+                # straight-line flow — both edges inherit the depth after
+                # the pop, exactly like the fallthrough state tail would.
+                d -= 2 if 0x9F <= op <= 0xA4 else 1
+                if d < 0:
+                    info["reason"] = "depth_underflow"
+                    return None, None, info
                 break
             if op in (0xB6, 0xB7, 0xB8, 0xB9, 0xBA):
                 if pool is None:
@@ -355,13 +380,13 @@ def deflatten_method(
             d += push
             if op in _RETURN_OPS:
                 break
-        depth = d
+        for succ in successors.get(bstart, []):
+            if succ in entry_depth and entry_depth[succ] != d:
+                info["reason"] = "depth_inconsistent"
+                return None, None, info
+            entry_depth.setdefault(succ, d)
 
-    # Emit linearized code: prologue (insns before entry block that are
-    # not dispatcher/state machinery) — simplest safe prologue: insns
-    # from 0..disp_idx excluding the dispatcher switch insn and excluding
-    # the final state-store sequence (const + istore) if present.
-    new_code, new_handlers = _emit_linear(
+    new_code, new_handlers = _emit_cfg(
         code,
         insns,
         by_off,
@@ -373,6 +398,23 @@ def deflatten_method(
         entry_block,
         handlers,
     )
+    if new_code is None:
+        # Fall back to the v1 linearizer for acyclic graphs (it handles
+        # the fallthrough-tail shapes the CFG emitter also covers, and
+        # keeps the proven path for straight chains).
+        if not info.get("cyclic"):
+            new_code, new_handlers = _emit_linear(
+                code,
+                insns,
+                by_off,
+                order,
+                block_end_idx,
+                successors,
+                state_slot,
+                disp_off,
+                entry_block,
+                handlers,
+            )
     if new_code is None:
         info["reason"] = "emit_failed"
         return None, None, info
@@ -419,11 +461,14 @@ def _block_successor(
     state_of_target: dict[int, int],
     disp_off: int,
     code: bytes,
-) -> tuple[Optional[int], int, Optional[str]]:
-    """(successor_block_or_None, end_insn_idx_exclusive, refuse_reason).
+) -> tuple[list[int], int, Optional[str]]:
+    """(successor_blocks, end_insn_idx_exclusive, refuse_reason).
 
     End hunt: const(K); istore state; goto disp  |  goto target |
-    return/athrow | fallthrough (next insn is a block start).
+    return/athrow | fallthrough (next insn is a block start) |
+    conditional terminator: [cmp-expr] if* -> EXIT; const(K); istore
+    state; goto disp  (two edges: branch target + state successor — the
+    real loop-exit shape flatteners emit).
     """
     idx = bidx
     while idx < len(insns):
@@ -432,7 +477,27 @@ def _block_successor(
             pass
         # Terminal?
         if op in _RETURN_OPS:
-            return None, idx + 1, None
+            return [], idx + 1, None
+        # Conditional terminator (v2): if* at the tail whose fallthrough is
+        # exactly [const(K), istore state, goto disp]. Edges: branch target
+        # block + state successor. Anything else conditional refuses.
+        if op in _BRANCH_OPS:
+            if tg and tg[0] in state_of_target.values() and idx + 3 < len(insns):
+                c_off, c_op, _ct, _cl = insns[idx + 1]
+                s_off, s_op, _st, _sl = insns[idx + 2]
+                g_off, g_op, g_tg, _gl = insns[idx + 3]
+                kval = _const_at(code, c_off, c_op)
+                if (
+                    s_op == 0x36
+                    and code[s_off + 1] == state_slot
+                    and g_op in _GOTO_OPS
+                    and g_tg
+                    and g_tg[0] in (disp_off, disp_off - 2)
+                    and kval is not None
+                    and kval in state_of_target
+                ):
+                    return [tg[0], state_of_target[kval]], idx + 4, None
+            return [], idx, "conditional_branch_in_block"
         # const + istore state + goto disp (3-insn tail, checked at istore)
         if op == 0x36 and code[off + 1] == state_slot and idx >= 1:
             prev_off, prev_op, _t, _l = insns[idx - 1]
@@ -443,30 +508,28 @@ def _block_successor(
                 noff, nop_, ntg, _nl = insns[idx + 1]
                 if nop_ in _GOTO_OPS and ntg and ntg[0] in (disp_off, disp_off - 2):
                     if kval is None or kval not in state_of_target:
-                        return None, idx, "unknown_next_state"
-                    return state_of_target[kval], idx + 1, None
-            return None, idx, "state_store_no_goto"
+                        return [], idx, "unknown_next_state"
+                    return [state_of_target[kval]], idx + 1, None
+            return [], idx, "state_store_no_goto"
         if op in _GOTO_OPS:
             if tg and tg[0] == disp_off:
-                return None, idx, "goto_dispatcher_without_state"
+                return [], idx, "goto_dispatcher_without_state"
             if tg and tg[0] in state_of_target.values():
-                return tg[0], idx + 1, None
-            return None, idx, "goto_outside_blocks"
+                return [tg[0]], idx + 1, None
+            return [], idx, "goto_outside_blocks"
         if op in _SWITCH_OPS:
-            return None, idx, "nested_switch"
-        if op in _BRANCH_OPS:
-            return None, idx, "conditional_branch_in_block"
+            return [], idx, "nested_switch"
         # fallthrough into next block?
         nxt_off = off + ln
         if nxt_off == block_end_off and nxt_off in state_of_target.values():
-            return nxt_off, idx + 1, None
+            return [nxt_off], idx + 1, None
         idx += 1
         if idx < len(insns) and insns[idx][0] >= block_end_off and block_end_off != disp_off:
             # ran past block end without terminator
             if insns[idx][0] == block_end_off and block_end_off in state_of_target.values():
-                return block_end_off, idx, None
-            return None, idx, "block_fallthrough_unmodelled"
-    return None, idx, "block_unterminated"
+                return [block_end_off], idx, None
+            return [], idx, "block_fallthrough_unmodelled"
+    return [], idx, "block_unterminated"
 
 
 def _initial_state(
@@ -496,13 +559,16 @@ def _emit_linear(
     by_off: dict[int, int],
     order: list[int],
     block_end_idx: dict[int, int],
-    successors: dict[int, Optional[int]],
+    successors: dict[int, list[int]],
     state_slot: int,
     disp_off: int,
     entry_block: int,
     handlers: list[tuple[int, int, int, int]],
 ) -> tuple[Optional[bytes], Optional[list[tuple[int, int, int, int]]]]:
-    """Assemble linearized code. Returns (None, None) on any inconsistency.
+    """Assemble linearized code (acyclic, single-edge blocks only).
+
+    Returns (None, None) on any inconsistency, including a two-edge
+    conditional-terminator block (the CFG emitter owns those).
 
     Layout: [entry insns from 0 .. entry_block start, excluding dispatcher
     and its state-store tail] — actually entry insns are everything before
@@ -513,6 +579,8 @@ def _emit_linear(
     remaining branches are gotos we strip or keep (goto to successor block
     becomes fallthrough => dropped). Handler pcs remapped via block map.
     """
+    if any(len(v) > 1 for v in successors.values()):
+        return None, None
     disp_idx = by_off[disp_off]
     # Dispatcher region spans the load feeding the switch through the
     # switch end. Gotos target the load offset. Everything before the
@@ -599,6 +667,161 @@ def _emit_linear(
         out += chunk
     if len(out) != total:
         return None, None
+    return bytes(out), new_handlers
+
+
+def _emit_cfg(
+    code: bytes,
+    insns: list[tuple[int, int, list[int], int]],
+    by_off: dict[int, int],
+    order: list[int],
+    block_end_idx: dict[int, int],
+    successors: dict[int, list[int]],
+    state_slot: int,
+    disp_off: int,
+    entry_block: int,
+    handlers: list[tuple[int, int, int, int]],
+) -> tuple[Optional[bytes], Optional[list[tuple[int, int, int, int]]]]:
+    """CFG emitter (v2): blocks in DFS order, dispatcher machinery removed.
+
+    Each block's tail is stripped: [const, istore, goto] for a plain edge,
+    or [const, istore, goto] after a conditional terminator (the ``if*``
+    itself is KEPT — it becomes the block's real conditional branch, its
+    offset rewritten to the branch-target block; the fallthrough edge
+    becomes the appended goto or fallthrough). A successor emitted next
+    falls through; otherwise an explicit ``goto`` (wide when needed) is
+    appended. Returns (None, None) on any inconsistency.
+    """
+    disp_idx = by_off[disp_off]
+    disp_load_idx = disp_idx - 1 if disp_idx > 0 else disp_idx
+    prologue_end = disp_load_idx
+    if prologue_end > 0:
+        _poff, pop_, _t, _l = insns[prologue_end - 1]
+        if pop_ in _GOTO_OPS:
+            prologue_end -= 1
+    if prologue_end >= 2:
+        poff, pop_, _t, _l = insns[prologue_end - 1]
+        if pop_ == 0x36 and code[poff + 1] == state_slot:
+            prologue_end -= 2
+        elif 0x3B <= pop_ <= 0x3E and (pop_ - 0x3B) == state_slot:
+            prologue_end -= 2
+
+    # Kept ranges per block: (old_start, old_end, fallthrough_successor).
+    # For a two-edge (conditional-terminator) block the kept range ends at
+    # the if* insn (branch kept, offsets rewritten later); the appended
+    # goto serves the fallthrough/state edge (successors[block][1]).
+    # For a plain block the kept range excludes the whole tail and the
+    # appended goto serves successors[block][0].
+    block_ranges: list[tuple[int, int, Optional[int]]] = []
+    if prologue_end > 0:
+        block_ranges.append(
+            (0, insns[prologue_end - 1][0] + insns[prologue_end - 1][3], entry_block)
+        )
+    for bstart in order:
+        bidx = by_off[bstart]
+        end_idx = block_end_idx[bstart]
+        succs = successors.get(bstart, [])
+        keep_end = end_idx
+        if len(succs) == 2:
+            # Conditional terminator: ... if*; const; istore; goto.
+            # Keep through the if* (end_idx-3), drop the 3-insn tail half.
+            keep_end = end_idx - 3
+            fall_succ: Optional[int] = succs[1]
+        else:
+            stripped = False
+            if end_idx - bidx >= 3 and end_idx >= 3:
+                t_off, t_op, _t, _l = insns[end_idx - 1]
+                m_off, m_op, _t2, _l2 = insns[end_idx - 2]
+                p_off, p_op, _t3, _l3 = insns[end_idx - 3]
+                if (
+                    t_op in _GOTO_OPS
+                    and (m_op == 0x36 and code[m_off + 1] == state_slot)
+                    and _const_at(code, p_off, p_op) is not None
+                ):
+                    keep_end = end_idx - 3
+                    stripped = True
+            if not stripped and end_idx > bidx:
+                _lo, lop, _t, _l = insns[end_idx - 1]
+                if lop in _GOTO_OPS:
+                    keep_end = end_idx - 1
+                    stripped = True
+            fall_succ = succs[0] if succs else None
+        ks = insns[bidx][0]
+        ke = insns[keep_end - 1][0] + insns[keep_end - 1][3] if keep_end > bidx else ks
+        block_ranges.append((ks, ke, fall_succ))
+
+    # First pass: sizes. A goto edge to a non-next successor costs 3 bytes
+    # (or 5 wide); fallthrough/terminal costs 0. Wide-ness needs distances,
+    # which need sizes — iterate to a fixed point, widening as needed.
+    wide: dict[int, bool] = {}
+    for _ in range(8):
+        offsets: dict[int, int] = {}
+        pos = 0
+        for idx, (ks, ke, _succ) in enumerate(block_ranges):
+            offsets[ks] = pos
+            pos += ke - ks
+            succ = block_ranges[idx][2]
+            nxt = block_ranges[idx + 1][0] if idx + 1 < len(block_ranges) else None
+            if succ is not None and succ != nxt:
+                pos += 5 if wide.get(idx, False) else 3
+        changed = False
+        for idx, (_ks, _ke, succ) in enumerate(block_ranges):
+            if succ is None:
+                continue
+            nxt = block_ranges[idx + 1][0] if idx + 1 < len(block_ranges) else None
+            if succ == nxt:
+                continue
+            goto_pos = offsets[_ks] + (_ke - _ks)
+            target_pos = offsets.get(succ)
+            if target_pos is None:
+                return None, None
+            rel = target_pos - goto_pos if not wide.get(idx, False) else target_pos - goto_pos
+            if not wide.get(idx, False) and not (-32768 <= rel <= 32767):
+                wide[idx] = True
+                changed = True
+        if not changed:
+            break
+
+    # Handler remap over kept ranges (same rule as _emit_linear).
+    new_handlers: list[tuple[int, int, int, int]] = []
+    for hs, he, hp, ct in handlers:
+
+        def _map_pc(pc: int) -> Optional[int]:
+            if pc in offsets:
+                return offsets[pc]
+            for ks, ke, _s in block_ranges:
+                if pc == ke:
+                    return offsets[ks] + (ke - ks)
+            return None
+
+        nhs, nhe, nhp = _map_pc(hs), _map_pc(he), _map_pc(hp)
+        if nhs is None or nhe is None or nhp is None:
+            return None, None
+        new_handlers.append((nhs, nhe, nhp, ct))
+
+    out = bytearray()
+    for idx, (ks, ke, succ) in enumerate(block_ranges):
+        chunk = bytearray(code[ks:ke])
+        _rewrite_chunk_branches(
+            chunk, ks, insns, by_off, [(a, b) for a, b, _s in block_ranges], offsets
+        )
+        # The prologue range's "successor" is a fallthrough into the entry
+        # block only when the entry block is emitted next; otherwise the
+        # prologue needs an explicit goto too (handled uniformly below).
+        nxt = block_ranges[idx + 1][0] if idx + 1 < len(block_ranges) else None
+        if succ is not None and succ != nxt:
+            target_pos = offsets.get(succ)
+            if target_pos is None:
+                return None, None
+            goto_pos = len(out) + len(chunk)
+            rel = target_pos - goto_pos
+            if wide.get(idx, False):
+                chunk += b"\xc8" + struct.pack(">i", rel)
+            else:
+                if not (-32768 <= rel <= 32767):
+                    return None, None
+                chunk += b"\xa7" + struct.pack(">h", rel)
+        out += chunk
     return bytes(out), new_handlers
 
 
