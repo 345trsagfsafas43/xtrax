@@ -18,6 +18,7 @@ xtrax/java/*.class
 
 # Rust build directory
 xtrax/target/
+xtrax/target-audit/
 
 # Editors / OS
 .vscode/

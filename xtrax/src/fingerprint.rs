@@ -433,6 +433,8 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
     let mut resource_count = 0usize;
     let mut manifest_entry: Option<Vec<u8>> = None;
     let mut multi_release_classes = 0usize;
+    // Audit XT-12: aggregate decompression budget across the whole scan.
+    let mut total_decompressed: u64 = 0;
 
     for (idx, entry) in archive.entries.iter().enumerate() {
         let norm_name = normalize_entry_name(&entry.name);
@@ -474,6 +476,12 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
             }));
             continue;
         }
+        if total_decompressed.saturating_add(entry.uncompressed_size) > crate::zip::MAX_TOTAL_BYTES
+        {
+            parse_errors
+                .push(json!({"entry": name, "error": "archive decompression budget exceeded"}));
+            continue;
+        }
         let bytes = match archive.read(entry) {
             Ok(b) => b,
             Err(e) => {
@@ -481,6 +489,7 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
                 continue;
             }
         };
+        total_decompressed = total_decompressed.saturating_add(bytes.len() as u64);
         if bytes.len() < 4 || bytes[..4] != MARKER_MAGIC {
             let head: Vec<String> = bytes.iter().take(8).map(|b| format!("{b:02x}")).collect();
             encrypted.push(json!({

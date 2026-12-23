@@ -196,3 +196,53 @@ def test_deflatten_refuses_stackmap(tmp_path: Path) -> None:
     new_code, _h, info = deflatten.deflatten_method(b"\x03\x36\x02\xb1", [], True, pool={})
     assert new_code is None
     assert info["reason"] == "stackmap_present"
+
+
+def _main_code(tmp_path: Path) -> tuple[bytes, dict]:
+    """(flat_code, pool_dict) for the chain fixture's main method."""
+    _orig, flat_cls = _chain_jar(tmp_path)
+    cls = patch._parse_class(flat_cls)
+
+    def utf8(idx: int) -> str:
+        e = cls.pool[idx]
+        return patch._decode_mutf8(e[1]) if e and e[0] == patch.CP_UTF8 else ""
+
+    for m in cls.methods:
+        if utf8(m.name_index) == "main":
+            for a in m.attrs:
+                if isinstance(a, patch._CodeAttr):
+                    return a.code, deflatten._pool_as_dict(cls.pool)
+    raise AssertionError("main not found")
+
+
+def test_deflatten_refuses_misaligned_handler(tmp_path: Path) -> None:
+    # XT-17: a handler range that does not start/end on a block boundary
+    # must refuse the whole method, never emit shifted offsets.
+    flat_code, pool = _main_code(tmp_path)
+    new_code, _h, info = deflatten.deflatten_method(flat_code, [(1, 3, 0, 0)], False, pool=pool)
+    assert new_code is None
+    assert info["reason"] == "handler_misaligned", info
+
+
+def test_deflatten_refuses_cyclic_state(tmp_path: Path) -> None:
+    # XT-17: same chain but C1 loops back to C0 — a dispatcher cycle.
+    # Build it by hand: reuse the fixture's flat layout and flip C1's
+    # next-state const from 2 to 0, wiring a cycle C0->C1->C0->...
+    flat_code, pool = _main_code(tmp_path)
+    code = bytearray(flat_code)
+    # Find C1's tail: iconst_2 (05) istore 2 (36 02) goto. The first
+    # 05 36 02 after the C0 block is C1's state store; change 05 -> 03
+    # is wrong (that is iconst_0 = state 0 -> C0). Locating by scan:
+    idx = bytes(code).find(b"\x05\x36\x02")
+    assert idx > 0, "C1 tail not found in fixture"
+    code[idx] = 0x03  # iconst_0: next state 0 (C0) — cycle
+    new_code, _h, info = deflatten.deflatten_method(bytes(code), [], False, pool=pool)
+    assert new_code is None
+    assert info["reason"] in ("cyclic", "unreached_blocks"), info
+
+
+def test_deflatten_refuses_no_dispatcher(tmp_path: Path) -> None:
+    # XT-17: ordinary straight-line code is not a candidate at all.
+    new_code, _h, info = deflatten.deflatten_method(b"\x04\xac", [], False, pool={})
+    assert new_code is None
+    assert info["reason"] == "no_dispatcher", info

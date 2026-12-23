@@ -61,13 +61,39 @@ fn cmd_scan(jar_arg: &str) -> Result<Value, String> {
 }
 
 fn emit(payload: &Value) {
+    emit_to(payload, &None);
+}
+
+/// Audit XT-18: when `--out PATH` is given, the same JSON is also written
+/// there (parent dirs created). A write failure is reported on stderr but
+/// never replaces the stdout payload.
+fn emit_to(payload: &Value, out_path: &Option<PathBuf>) {
     let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| "{}".into());
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{text}");
+    drop(out);
+    if let Some(path) = out_path {
+        let write = (|| -> Result<(), String> {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+            }
+            std::fs::write(path, format!("{text}\n"))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        })();
+        if let Err(e) = write {
+            eprintln!("[xtrax] --out failed: {e}");
+        }
+    }
 }
 
+static OUT_PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
 fn fail(stage: &str, message: &str) -> ExitCode {
-    emit(&json!({"stage": stage, "error": message}));
+    let out_path = OUT_PATH.get().cloned().unwrap_or(None);
+    emit_to(&json!({"stage": stage, "error": message}), &out_path);
     ExitCode::from(1)
 }
 
@@ -76,6 +102,8 @@ fn main() -> ExitCode {
     let mut positional: Vec<&str> = Vec::new();
     let mut ui_port: u16 = 8765;
     let mut ui_port_error: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut out_error: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -107,6 +135,16 @@ fn main() -> ExitCode {
                 i += 2;
             }
             "--out" => {
+                // Audit XT-18: capture the path instead of discarding it;
+                // a missing value is a structured usage error, not silence.
+                match args.get(i + 1) {
+                    Some(value) => {
+                        out_path = Some(PathBuf::from(value));
+                    }
+                    None => {
+                        out_error = Some("--out expects a path".to_string());
+                    }
+                }
                 i += 2;
             }
             other => {
@@ -115,12 +153,16 @@ fn main() -> ExitCode {
             }
         }
     }
+    let _ = OUT_PATH.set(out_path.clone());
+    if let Some(message) = &out_error {
+        return fail("cli", message);
+    }
     let Some(command) = positional.first() else {
         return fail("cli", "usage: xtrax <info|scan JAR|ui [--port N]>");
     };
     match *command {
         "info" => {
-            emit(&cmd_info());
+            emit_to(&cmd_info(), &out_path);
             ExitCode::SUCCESS
         }
         "scan" => {
@@ -129,7 +171,7 @@ fn main() -> ExitCode {
             };
             match cmd_scan(jar) {
                 Ok(payload) => {
-                    emit(&payload);
+                    emit_to(&payload, &out_path);
                     ExitCode::SUCCESS
                 }
                 Err(message) => fail("scan", &message),
