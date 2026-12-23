@@ -167,6 +167,58 @@ def test_scuti_blob_detected(tmp_path: Path) -> None:
     assert "scuti-blob-packing" in [s["id"] for s in report["signals"]]
 
 
+def test_scuti_repack_recovers_class_bytes(tmp_path: Path) -> None:
+    """Wave three: --repack-scuti writes a recovered jar whose decoded
+    class is byte-identical to the original; the ciphertext blob entry
+    is dropped, ordinary entries pass through untouched."""
+    raw = _class_bytes("a/Main")
+    key = 0x5A
+    enc_name = "".join(chr(ord(c) ^ key) for c in "a/Main.class")
+    jar = _write_jar(
+        tmp_path / "scuti.jar",
+        {
+            enc_name: bytes(b ^ key for b in raw),
+            "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\r\n\r\n",
+        },
+    )
+    out_jar = tmp_path / "recovered.jar"
+    report = unpack.analyze(jar, repack_scuti=True, repack_out=out_jar)
+    repack = report["scuti_repack"]
+    assert repack is not None
+    assert repack["recovered"] == 1, repack
+    assert repack["classes"] == ["a/Main"]
+    assert out_jar.is_file()
+    with zipfile.ZipFile(out_jar) as zf:
+        assert zf.read("a/Main.class") == raw
+        assert enc_name not in zf.namelist()
+        assert "META-INF/MANIFEST.MF" in zf.namelist()
+
+
+def test_scuti_repack_refuses_collision(tmp_path: Path) -> None:
+    """A decoded class path that already exists as a plain entry is
+    skipped and counted, never overwritten."""
+    raw = _class_bytes("a/Main")
+    other = _class_bytes("a/Other")
+    key = 0x5A
+    enc_name = "".join(chr(ord(c) ^ key) for c in "a/Main.class")
+    jar = _write_jar(
+        tmp_path / "scuti-collide.jar",
+        {
+            enc_name: bytes(b ^ key for b in raw),
+            "a/Main.class": other,
+            "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\r\n\r\n",
+        },
+    )
+    out_jar = tmp_path / "recovered2.jar"
+    report = unpack.analyze(jar, repack_scuti=True, repack_out=out_jar)
+    repack = report["scuti_repack"]
+    assert repack is not None
+    assert repack["recovered"] == 0, repack
+    assert repack["skipped_collision"] == 1
+    with zipfile.ZipFile(out_jar) as zf:
+        assert zf.read("a/Main.class") == other
+
+
 def test_cli_unpack_json(tmp_path: Path) -> None:
     from xtraxlib.cli import main
 

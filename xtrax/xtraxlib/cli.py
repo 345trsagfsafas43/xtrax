@@ -142,6 +142,7 @@ def cmd_unpack(args: argparse.Namespace) -> dict[str, Any]:
     params = {
         "unpack_version": unpack_stage.UNPACK_VERSION,
         "extract": bool(args.extract),
+        "repack_scuti": bool(getattr(args, "repack_scuti", False)),
     }
     key = cache.key("unpack", params, tool_ids)
     slot = cache.open("unpack", key)
@@ -155,11 +156,19 @@ def cmd_unpack(args: argparse.Namespace) -> dict[str, Any]:
     _verbose(args, f"inspecting archive layout of {jar.name} ({sha[:12]})")
     fp = read_json(work / "fingerprint.json", default=None)
     scan = fp if isinstance(fp, dict) and fp.get("sha256") == sha else None
+    repack_out = None
+    if getattr(args, "repack_scuti", False):
+        if getattr(args, "out_jar", None):
+            repack_out = Path(args.out_jar).expanduser().resolve()
+        else:
+            repack_out = work / f"{jar.stem}-scuti-recovered.jar"
     result = unpack_stage.analyze(
         jar,
         scan=scan,
         extract=bool(args.extract),
         extract_dir=work / "unpack" / "extracted" if args.extract else None,
+        repack_scuti=bool(getattr(args, "repack_scuti", False)),
+        repack_out=repack_out,
     )
     result["cached"] = False
     if not args.no_cache:
@@ -532,6 +541,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--extract",
         action="store_true",
         help="extract embedded archives and opaque resources to work dir",
+    )
+    p_unp.add_argument(
+        "--repack-scuti",
+        action="store_true",
+        help="write a recovered jar with Scuti XOR blobs decoded to .class entries",
+    )
+    p_unp.add_argument(
+        "--out-jar", default=None, help="recovered jar output path (with --repack-scuti)"
     )
     p_unp.add_argument("--no-scan", action="store_true")
     add_common(p_unp)

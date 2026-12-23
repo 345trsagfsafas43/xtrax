@@ -26,7 +26,7 @@ from . import fingerprint, paths, zip as ziputil
 from .classfile import ClassFormatError, parse_class
 from .util import human_bytes, sha256_file
 
-UNPACK_VERSION = "1"
+UNPACK_VERSION = "2"
 
 CLASS_MAGIC = b"\xca\xfe\xba\xbe"
 ZIP_MAGIC = b"PK\x03\x04"
@@ -179,6 +179,113 @@ def _scuti_unpack_entry(name: str, data: bytes) -> Optional[dict[str, Any]]:
         "decoded_class": text[: -len(".class")] if text.endswith(".class") else text,
         "professional": "scuti-blob",
     }
+
+
+def _is_safe_decoded_class_name(text: str) -> bool:
+    """A decoded Scuti name is only trusted for repacking when it is a
+    plain internal class path ending in ``.class`` with no traversal,
+    drive, absolute, empty-segment, or control-character tricks."""
+    if not text.endswith(".class") or "\\" in text or "\x00" in text:
+        return False
+    if text.startswith("/") or ":" in text:
+        return False
+    parts = text.split("/")
+    return all(part and part not in (".", "..") for part in parts) and all(
+        32 <= ord(c) < 127 for c in text
+    )
+
+
+def _repack_scuti(
+    jar: Path,
+    out_jar: Path,
+    blobs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Write a recovered jar: every non-blob entry byte-for-byte, every
+    Scuti blob XOR-decoded to its decoded ``.class`` path.
+
+    Fail-closed per blob: oversized entries, unsafe decoded names, decoded
+    payloads without the class magic, and decoded-name collisions with an
+    existing entry are skipped and counted — never guessed. The blob entry
+    itself is dropped from the output (it is ciphertext, not a resource).
+    """
+    started = time.monotonic()
+    jar = Path(jar).resolve()
+    out_jar = Path(out_jar).resolve()
+    report: dict[str, Any] = {
+        "version": 1,
+        "stage": "unpack-scuti-repack",
+        "jar": str(jar),
+        "out_jar": str(out_jar),
+        "recovered": 0,
+        "skipped_unsafe_name": 0,
+        "skipped_collision": 0,
+        "skipped_oversized": 0,
+        "skipped_bad_payload": 0,
+        "classes": [],
+        "seconds": 0.0,
+    }
+    if jar == out_jar:
+        report["error"] = "out_jar must differ from input jar"
+        return report
+    if not jar.is_file():
+        report["error"] = f"jar not found: {jar}"
+        return report
+
+    blob_by_entry = {b["entry"]: b for b in blobs if isinstance(b, dict) and "entry" in b}
+    with zipfile.ZipFile(jar) as zin:
+        existing = {ziputil.normalize_entry_name(info.filename) for info in zin.infolist()}
+        decoded_names = {str(b.get("decoded_name", "")) for b in blobs if isinstance(b, dict)}
+        collisions = {
+            name for name in decoded_names if name in existing and name not in blob_by_entry
+        }
+        if out_jar.parent:
+            out_jar.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(out_jar, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                raw_name = info.filename
+                name = ziputil.normalize_entry_name(raw_name)
+                blob = blob_by_entry.get(name) or blob_by_entry.get(raw_name)
+                if blob is None:
+                    if info.is_dir():
+                        zout.writestr(info, b"")
+                    else:
+                        try:
+                            with zin.open(info, "r") as fh:
+                                zout.writestr(info, fh.read(MAX_INSIGHT_BYTES + 1))
+                        except Exception:
+                            report["skipped_bad_payload"] += 1
+                    continue
+                # Blob entry: replaced by its decoded class (or dropped).
+                decoded_name = str(blob.get("decoded_name", ""))
+                if not _is_safe_decoded_class_name(decoded_name):
+                    report["skipped_unsafe_name"] += 1
+                    continue
+                if decoded_name in collisions:
+                    report["skipped_collision"] += 1
+                    continue
+                if info.file_size > MAX_INSIGHT_BYTES:
+                    report["skipped_oversized"] += 1
+                    continue
+                try:
+                    with zin.open(info, "r") as fh:
+                        cipher = fh.read(MAX_INSIGHT_BYTES + 1)
+                except Exception:
+                    report["skipped_bad_payload"] += 1
+                    continue
+                if len(cipher) > MAX_INSIGHT_BYTES:
+                    report["skipped_oversized"] += 1
+                    continue
+                key = int(blob.get("xor_key", 0) or 0)
+                plain = bytes(b ^ key for b in cipher)
+                if not plain.startswith(CLASS_MAGIC):
+                    report["skipped_bad_payload"] += 1
+                    continue
+                zout.writestr(decoded_name, plain)
+                report["recovered"] += 1
+                report["classes"].append(decoded_name[: -len(".class")])
+    report["seconds"] = round(time.monotonic() - started, 3)
+    report["classes"].sort()
+    return report
 
 
 def _suffix(name: str) -> str:
@@ -365,6 +472,8 @@ def analyze(
     extract: bool = False,
     extract_dir: Optional[Path] = None,
     max_list: int = MAX_LIST,
+    repack_scuti: bool = False,
+    repack_out: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Inspect ``jar`` and return a JSON-serialisable unpack report."""
     started = time.monotonic()
@@ -605,6 +714,15 @@ def analyze(
             unique.append(t)
         extracted = _extract_entries(jar, unique, dest)
 
+    scuti_repack: Optional[dict[str, Any]] = None
+    if repack_scuti:
+        dest_jar = (
+            Path(repack_out).resolve()
+            if repack_out is not None
+            else paths.jar_work_dir(sha) / f"{jar.stem}-scuti-recovered.jar"
+        )
+        scuti_repack = _repack_scuti(jar, dest_jar, scuti_blobs)
+
     report: dict[str, Any] = {
         "stage": "unpack",
         "unpack_version": UNPACK_VERSION,
@@ -655,5 +773,6 @@ def analyze(
         },
         "tags": tags,
         "extracted": extracted,
+        "scuti_repack": scuti_repack,
     }
     return report
