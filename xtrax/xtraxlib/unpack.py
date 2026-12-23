@@ -22,7 +22,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from . import fingerprint, paths
+from . import fingerprint, paths, zip as ziputil
 from .classfile import ClassFormatError, parse_class
 from .util import human_bytes, sha256_file
 
@@ -146,9 +146,16 @@ def _suffix(name: str) -> str:
 
 
 def _parse_manifest(zf: zipfile.ZipFile) -> dict[str, str]:
+    info = None
+    for candidate in zf.infolist():
+        if ziputil.normalize_entry_name(candidate.filename) == "META-INF/MANIFEST.MF":
+            info = candidate
+            break
+    if info is None or ziputil.is_zip_encrypted(info):
+        return {}
     try:
-        raw = zf.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
-    except (KeyError, OSError, zipfile.BadZipFile):
+        raw = zf.open(info, "r").read().decode("utf-8", "replace")
+    except (KeyError, OSError, zipfile.BadZipFile, RuntimeError):
         return {}
     manifest: dict[str, str] = {}
     for line in raw.splitlines():
@@ -159,9 +166,7 @@ def _parse_manifest(zf: zipfile.ZipFile) -> dict[str, str]:
     return manifest
 
 
-def _loader_insights(
-    zf: zipfile.ZipFile, class_infos: list[zipfile.ZipInfo]
-) -> dict[str, Any]:
+def _loader_insights(zf: zipfile.ZipFile, class_infos: list[zipfile.ZipInfo]) -> dict[str, Any]:
     classes: dict[str, Any] = {}
     parse_errors: list[dict[str, str]] = []
     for info in class_infos:
@@ -240,14 +245,24 @@ def _extract_entries(
     written: list[dict[str, Any]] = []
     budget = MAX_EXTRACT_BYTES
     with zipfile.ZipFile(jar) as zf:
+        by_name: dict[str, zipfile.ZipInfo] = {}
+        for candidate in zf.infolist():
+            key = ziputil.normalize_entry_name(candidate.filename)
+            by_name.setdefault(key, candidate)
         for idx, item in enumerate(targets):
             if item["size"] > budget:
                 continue
             base = item["name"].rsplit("/", 1)[-1] or f"entry_{idx}.bin"
             safe = "".join(ch if ch.isalnum() or ch in "._-+" else "_" for ch in base)
             out = dest / f"{idx:03d}_{safe}"
+            info = by_name.get(ziputil.normalize_entry_name(item["name"]))
+            if info is None:
+                written.append(
+                    {"name": item["name"], "error": "entry disappeared before extraction"}
+                )
+                continue
             try:
-                with zf.open(item["name"], "r") as src, open(out, "wb") as dst:
+                with zf.open(info, "r") as src, open(out, "wb") as dst:
                     total = 0
                     while True:
                         chunk = src.read(1 << 20)
@@ -262,9 +277,7 @@ def _extract_entries(
                     out.unlink(missing_ok=True)
                 except OSError:
                     pass
-                written.append(
-                    {"name": item["name"], "error": f"{type(exc).__name__}: {exc}"}
-                )
+                written.append({"name": item["name"], "error": f"{type(exc).__name__}: {exc}"})
                 continue
             budget -= total
             digest = sha256_file(out)
@@ -330,14 +343,17 @@ def analyze(
     with zipfile.ZipFile(jar) as zf:
         manifest = _parse_manifest(zf)
         infos = [i for i in zf.infolist() if not i.is_dir()]
+        class_plan = ziputil.plan_classes(zf.infolist())
         total_entries = len(infos)
         for info in infos:
-            name = info.filename
+            name = ziputil.normalize_entry_name(info.filename)
             suffix = _suffix(name)
             suffix_hist[suffix or "(none)"] += 1
             total_uncompressed += info.file_size
             low = name.lower()
             if suffix == ".class":
+                if id(info) not in class_plan.effective_ids:
+                    continue
                 class_infos.append(info)
                 if info.file_size < 4:
                     encrypted_classes.append({"name": name, "size": info.file_size})
@@ -358,9 +374,7 @@ def analyze(
                     )
                 continue
             if suffix in (".jar", ".zip", ".war", ".ear"):
-                embedded.append(
-                    {"name": name, "size": info.file_size, "suffix": suffix}
-                )
+                embedded.append({"name": name, "size": info.file_size, "suffix": suffix})
                 continue
             base_low = low.rsplit("/", 1)[-1]
             if base_low.endswith(".mixins.json") or (
@@ -450,9 +464,7 @@ def analyze(
     if scripts:
         signal("script-entries", 50, [s["name"] for s in scripts[:8]])
     if mixin_fabric:
-        signal(
-            "fabric-mixin", 25, {"configs": len(mixin_configs), "refmaps": len(refmaps)}
-        )
+        signal("fabric-mixin", 25, {"configs": len(mixin_configs), "refmaps": len(refmaps)})
     if encrypted_classes:
         signal("runtime-decryptor", 50, "class entries are ciphertext")
 
@@ -488,17 +500,13 @@ def analyze(
     else:
         loader, label, confidence = "plain", "no loader or packer signature", 0.2
 
-    verdict_fp = (
-        (scan.get("verdict") or {}).get("family") if isinstance(scan, dict) else None
-    )
+    verdict_fp = (scan.get("verdict") or {}).get("family") if isinstance(scan, dict) else None
     tags: list[dict[str, Any]] = [
         {
             "id": "unpack:" + loader,
             "label": label,
             "detail": {"confidence": confidence, "signals": [s["id"] for s in signals]},
-            "severity": "high"
-            if loader in ("encrypted-loader", "nested-loader")
-            else "info",
+            "severity": "high" if loader in ("encrypted-loader", "nested-loader") else "info",
         }
     ]
     if mixin_fabric:
@@ -551,6 +559,12 @@ def analyze(
             "entries": total_entries,
             "uncompressed_bytes": total_uncompressed,
             "classes": len(class_infos),
+            "multi_release_selected": class_plan.multi_release_selected,
+            "multi_release_skipped": class_plan.multi_release_skipped,
+            "runtime_major": ziputil.runtime_major(),
+            "duplicate_entries": class_plan.duplicates,
+            "unsafe_entries": class_plan.unsafe,
+            "module_info_entries": class_plan.module_info_entries,
             "suffix_histogram": dict(suffix_hist.most_common(20)),
             "manifest": manifest,
             "encrypted_class_entry_count": len(encrypted_classes),

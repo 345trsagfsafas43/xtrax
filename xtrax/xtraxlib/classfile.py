@@ -1,7 +1,13 @@
-"""A small, dependency-free Java class file reader.
+﻿"""A small, dependency-free Java class file reader.
 
 Only what fingerprinting needs is decoded: names, descriptors, access flags,
 string constants and attribute names. Code arrays are skipped, not parsed.
+
+This is the read-only inspection model (`scan`/`unpack`). `patch.py` keeps its
+own lossless full class reader/writer for mutation (byte-identical round-trip,
+raw constant-pool and attribute preservation); the split and the authoritative
+side for each job are documented in `patch.py`'s "Class model" section. The
+two modules deliberately do not import each other.
 
 The parser is deliberately strict about structure and lazy about meaning: a
 class that does not match the format raises ClassFormatError instead of
@@ -15,6 +21,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Optional
+
+from . import zip as ziputil
 
 MAGIC = 0xCAFEBABE
 
@@ -241,9 +249,7 @@ class ClassInfo:
 
     @property
     def native_methods(self) -> tuple[str, ...]:
-        return tuple(
-            name for name, _desc, access in self.methods if access & ACC_NATIVE
-        )
+        return tuple(name for name, _desc, access in self.methods if access & ACC_NATIVE)
 
     def summary(self) -> dict:
         return {
@@ -343,11 +349,7 @@ def parse_class(data: bytes) -> ClassInfo:
                     break
         elif entry[0] == CP_UTF8:
             value = entry[1]
-            if (
-                value
-                and value not in utf8_seen
-                and len(utf8_values) < MAX_UTF8_PER_CLASS
-            ):
+            if value and value not in utf8_seen and len(utf8_values) < MAX_UTF8_PER_CLASS:
                 utf8_seen.add(value)
                 utf8_values.append(value)
 
@@ -381,14 +383,14 @@ def list_entries(path: Path) -> list[JarEntry]:
     entries: list[JarEntry] = []
     with zipfile.ZipFile(path) as zf:
         for info in zf.infolist():
-            name = info.filename
+            name = ziputil.normalize_entry_name(info.filename)
             entries.append(
                 JarEntry(
                     name=name,
                     size=info.file_size,
                     is_class=name.endswith(".class"),
                     is_directory=info.is_dir(),
-                    is_multi_release=name.startswith("META-INF/versions/"),
+                    is_multi_release=ziputil.multi_release_parts(name) is not None,
                 )
             )
     return entries
@@ -397,37 +399,56 @@ def list_entries(path: Path) -> list[JarEntry]:
 def iter_classes(
     path: Path, include_multi_release: bool = False
 ) -> Iterator[tuple[str, Optional[ClassInfo], Optional[str]]]:
-    """Yield (entry name, parsed class or None, error text or None)."""
+    """Yield (entry name, parsed class or None, error text or None).
+
+    Without ``include_multi_release`` the effective class set is used: duplicate
+    names keep the first occurrence and multi-release entries resolve to the
+    newest version supported by the runtime (``XTRAX_RUNTIME_MAJOR`` or Java
+    21). With it, every class entry (including shadowed ones) is yielded.
+    """
     with zipfile.ZipFile(path) as zf:
-        for info in zf.infolist():
-            if info.is_dir() or not info.filename.endswith(".class"):
-                continue
-            if (
-                info.filename.startswith("META-INF/versions/")
-                and not include_multi_release
-            ):
+        infos = zf.infolist()
+        if include_multi_release:
+            selected = [
+                (info, ziputil.normalize_entry_name(info.filename))
+                for info in infos
+                if not info.is_dir()
+                and ziputil.normalize_entry_name(info.filename).endswith(".class")
+            ]
+        else:
+            selected = ziputil.plan_classes(infos).effective
+        for info, display_name in selected:
+            if ziputil.is_zip_encrypted(info):
+                yield display_name, None, "read error: zip entry is encrypted"
                 continue
             try:
-                data = zf.read(info.filename)
-            except (OSError, zipfile.BadZipFile) as exc:
-                yield info.filename, None, f"read error: {exc}"
+                data = zf.open(info, "r").read()
+            except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+                yield display_name, None, f"read error: {exc}"
                 continue
             try:
-                yield info.filename, parse_class(data), None
+                yield display_name, parse_class(data), None
             except (
                 ClassFormatError,
                 struct.error,
                 IndexError,
                 UnicodeDecodeError,
             ) as exc:
-                yield info.filename, None, f"parse error: {exc}"
+                yield display_name, None, f"parse error: {exc}"
 
 
 def read_manifest(path: Path) -> dict[str, str]:
     with zipfile.ZipFile(path) as zf:
+        info = None
+        for candidate in zf.infolist():
+            if ziputil.normalize_entry_name(candidate.filename) == "META-INF/MANIFEST.MF":
+                info = candidate
+                break
+        if info is None or ziputil.is_zip_encrypted(info):
+            return {}
         try:
-            raw = zf.read("META-INF/MANIFEST.MF")
-        except KeyError:
+            raw = zf.open(info, "r").read()
+        except (KeyError, OSError, zipfile.BadZipFile, RuntimeError):
             return {}
     text = raw.decode("utf-8", "replace")
     out: dict[str, str] = {}

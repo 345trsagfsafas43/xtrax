@@ -1,10 +1,15 @@
 # XTRAX — working reference
 
-`xtrax` is a CLI toolkit for Java `.jar` files: it fingerprints the obfuscator, inspects
-archive layout and loaders, decompiles with a 4-engine JVM cascade, rewrites illegal JVM
-names into legal Java identifiers, verifies the result with `javac`, and applies declarative
-bytecode patch rules. Every command prints one JSON object on stdout; every stage is
-individually addressable and content-hash cached.
+`xtrax` is a CLI toolkit for Java `.jar` files: it fingerprints the obfuscator (brand rules
+plus a bounded, family-independent transform inventory), inspects archive layout and loaders,
+decompiles with a 4-engine JVM cascade (illegal class names such as `*cerium/...` are sanitized
+into a rewritten jar before engines run and translated back at merge), rewrites illegal JVM names
+into legal Java identifiers, verifies the result with `javac`, applies declarative bytecode patch
+rules, evaluates pure static string decryptors, rewrites proven-constant decryptor call sites to
+`ldc` plaintexts, linearizes acyclic dispatcher-flattened methods (`deflatten`), and can dump
+loaded class bytes from a sandboxed run. Every
+command prints one JSON object on stdout; every cacheable stage is individually addressable and
+content-hash cached.
 
 The project was renamed from `mt`. The old `C:\Users\Daniel\Downloads\jarforge-mt`
 folder is a read-only snapshot from before the rename; do not develop there.
@@ -26,10 +31,17 @@ xtrax/
     cache.py               hash-keyed stage cache (meta.json key, wipe on mismatch)
     util.py                subprocess runner, sha256, JSON IO
     classfile.py           class-file constant-pool/attribute parser
-    fingerprint.py         stage 1: archive + bytecode fingerprint
+    fingerprint.py         stage 1: archive + bytecode fingerprint (+ transforms inventory)
+    transforms.py          bounded deterministic transform detectors feeding generic fallback
+    zip.py                 shared zip edge cases: dupes, unsafe names, MR precedence, module-info
     unpack.py              stage: loader/packer/archive-layout inspection
     patch.py               stage: declarative bytecode patch engine
-    decompile.py           stage: parallel engine cascade + per-class merge
+    decrypt.py             stage: static string-decryptor evaluation (interpreter + JVM harness)
+    rewrite.py             stage: proven-constant decryptor call sites -> ldc plaintexts
+    deflatten.py           stage: acyclic dispatcher-chain linearization (refuses cyclic/stackmap)
+    dump.py / sandbox.py   stage: sandboxed class dump via the xtrax.dump agent
+    decompile.py           stage: parallel engine cascade + per-class merge (+ illegal-name sanitization)
+    matrix.py              coverage-matrix harness over corpus/matrix/manifest.json
     normalize.py           stage: illegal JVM name -> legal Java identifier rewrite
     verify.py              stage: javac verify via DiagCompile + diagnostic classifier
     updater.py             signed update manifest verify / stage / rollback (Ed25519)
@@ -37,15 +49,18 @@ xtrax/
     progress.py            activity log helper used by the stages
   rules/fingerprint.json   15 marker rules, rules version 1
   java/DiagCompile.java    batch javac helper (javax.tools), compiled .class next to it
-  src/*.rs                 Rust driver: main.rs, fingerprint.rs, classfile.rs, zip.rs, sha256.rs
+  src/*.rs                 Rust driver: main.rs, fingerprint.rs, classfile.rs, zip.rs, sha256.rs, ui.rs
   Cargo.toml               crate xtrax 0.2.0; deps flate2 1.1, serde_json 1.0
-  tests/                   12 pytest files + conftest.py
+  tests/                   20 pytest files + conftest.py (329 collected items, §5)
   progress_server.py       live dashboard server (serves progress.html + /api/status)
   progress.html            dashboard UI
   xtrax.html               old design mockup only; not wired to anything
 xtrax.cmd                  repo-root Windows shim -> runs xtrax\xtrax.py with Python 3.11
+scripts/                   make_fixtures.py (generated matrix fixtures), fetch_fixtures.py (download lock)
 corpus/                    synthetic license-check client: src, plain/branchlock/skidfuscator jars,
                            configs (branchlock.json, patch-plain.json)
+corpus/matrix/             matrix harness manifests: manifest.json (3), generated/ (11, jars gitignored),
+                           download.json (8 pinned real-world fixtures)
 tools/                     local JDKs and toolchain (gitignored)
 vendor/                    tool jars and unpacked upstream sources (gitignored)
 work/                      cache/ + runs/ + probe artifacts (gitignored)
@@ -73,7 +88,11 @@ Global options go **before** the subcommand: `--verbose` (progress lines on stde
 | `decompile <jar>` | `--engine auto\|vineflower\|cfr\|procyon\|jadx`, `--no-scan`, `--no-cache` | Run the engine cascade, normalize, verify each engine, merge per class. |
 | `normalize <jar>` | `--engine auto\|vineflower\|cfr\|procyon\|jadx`, `--dir <src-dir>`, `--no-scan`, `--no-cache` | Normalize a cached engine tree, or `--dir` tree into `work/runs/<sha16>/normalize/src`. |
 | `verify <jar>` | `--dir <src-dir>`, `--no-scan`, `--no-cache` | Compile a source tree (default `work/runs/<sha16>/src`) against the jar. |
-| `run <jar>` | `--engine ...`, `--no-scan`, `--no-cache` | Currently scan + decompile only, returned as one summary object. (It does not call unpack/patch/verify directly even though `STAGE_NAMES` lists `scan, unpack, patch, decompile, normalize, verify, run`.) |
+| `run <jar>` | `--engine ...`, `--rules <json>`, `--no-scan`, `--no-cache` | Scan -> unpack -> patch (only when `--rules` given) -> decompile, returned as one summary object with `stages` listing what actually ran. It does not call `normalize`/`verify` as top-level stages (the decompile cascade verifies internally). |
+| `decrypt <jar>` | `--no-cache` (accepted; result is never cached) | Evaluate pure static string decryptors, facts report only. Writes `decrypt.json`, always with `"cached": false`. See §3. |
+| `rewrite <jar>` | `--out-jar <path>`, `--no-cache` | Evaluate decryptors, then replace proven-constant call sites with width-preserving `ldc` + nop padding. Writes `rewrite.json`; output defaults to `work/runs/<sha16>/<stem>-rewritten.jar`. |
+| `deflatten <jar>` | `--out-jar <path>`, `--no-cache` | Linearize acyclic dispatcher-flattened methods into an output jar; cyclic/StackMapTable/interior-target methods are refused with counted reasons. Writes `deflatten.json`; output defaults to `work/runs/<sha16>/<stem>-deflattened.jar`. |
+| `dump <jar>` | `--main-class`, `--timeout`, `--out-dir`, `--require-ack`/`--ack`, `--no-cache` | Run under the dump agent in the sandbox harness and collect loaded class bytes. See §3. |
 
 **JSON contract:** exactly one JSON object on stdout per command. Exit `0` means the stage
 returned a payload; exit `1` means it could not run, and stdout carries
@@ -85,8 +104,8 @@ the key (jar sha + stage name + stage params + size/mtime identity of every tool
 mismatch wipes that stage directory before rerunning. Stage dirs: `fingerprint`, `unpack`,
 `patch`, `decompile-<engine>`, `normalize-<engine>`.
 Per-jar artifacts live under `work/runs/<sha256[:16]>/`: `fingerprint.json`, `unpack.json`,
-`patch.json`, `normalize-<engine>.json`, `decompile.json`, `chosen.json`, `src/` (merged
-tree), `verify.json`.
+`patch.json`, `decrypt.json`/`rewrite.json`/`deflatten.json` (never cached), `dump.json`, `normalize-<engine>.json`,
+`decompile.json`, `chosen.json`, `src/` (merged tree), `verify.json`.
 
 **Stage versions** (measured from the modules):
 
@@ -99,6 +118,11 @@ tree), `verify.json`.
 | `paths.TOOLSET_VERSION` | `"2"` |
 | `paths.DRIVER_VERSION` | `"0.1.6"` |
 | `rules/fingerprint.json` version | 1 |
+| `transforms.TRANSFORMS_VERSION` | 1 |
+| `decrypt.DECRYPT_VERSION` | 1 |
+| `rewrite.REWRITE_VERSION` | 1 |
+| `deflatten.DEFLATTEN_VERSION` | 1 |
+| `dump.DUMP_VERSION` | 1 |
 
 ---
 
@@ -111,11 +135,26 @@ histogram/`newest_major`/`newest_jdk`, name-shape metrics, class-structure metri
 encrypted strings), tags (`encrypted-class-entries`, `nested-archive`, `custom-classloader`,
 `loader-named`, `native-methods`, `numeric-rename`, `short-name-rename`,
 `root-package-dump`, synthetic-class/method, string tags), marker evidence against
-`rules/fingerprint.json`, and a verdict `{family, label, confidence, markers}`. Fallback
-families when no rule fires: `encrypted-loader` 0.55, `custom-loader` 0.45, `renamed` 0.35,
-`unmarked` 0.2. 15 marker rules exist (zkm, qprotect, allatori, stringfog, branchlock,
-skidfuscator, bozar, scuti, jnic, radon, dasho, superblaubeere27, alpheratzteam,
-paramorphism, proguard); only plain, Branchlock and Skidfuscator have corpus jars.
+`rules/fingerprint.json`, a `transforms` inventory block, and a verdict
+`{family, label, confidence, markers}`. Fallback order when no brand rule fires:
+`encrypted-loader` 0.55, then `custom-loader` 0.45, then `generic-obfuscated` (below),
+then `renamed` 0.35, else `unmarked` 0.2. 15 marker rules exist (zkm, qprotect, allatori,
+stringfog, branchlock, skidfuscator, bozar, scuti, jnic, radon, dasho, superblaubeere27,
+alpheratzteam, paramorphism, proguard); only plain, Branchlock and Skidfuscator have corpus
+jars. The `jnic` rule is narrowed to `JNICLoader` substrings plus a `JNIC` class-name
+prefix — the bare `JNIC` token was removed after it false-positived on Kotlin's
+`LZ4HCJNICompressor` (see the `source` field in `rules/fingerprint.json`).
+
+**transforms inventory (`transforms.py`, inside scan).** Family-independent technique
+detectors over each effective class's constant pool and method bytecode: `encrypted-strings`,
+`string-decoding` (XOR/switch static decryptors), `control-flow-flattening`,
+`junk-dead-blocks`, `opaque-predicates`, `identifier-mangling`, `reflection-indirection`,
+`custom-classloader`, `encrypted-entries`, `anti-decompile`. Weighted scores (capped at 1.0)
+feed a `generic-obfuscated` verdict at score >= 0.45 (`GENERIC_THRESHOLD`); its verdict
+confidence is `min(0.8, 0.3 + 0.5 * score)`. Sampling is deterministic (sorted by class name)
+and bounded by `MAX_CLASSES` 5000 and `MAX_CODE_BYTES` 64 MiB; hitting a bound — or meeting
+unreadable/unparseable input — sets `truncated: true` in the block instead of silently
+sampling less. Nothing is executed. The Rust scan does not emit this block (§4).
 
 **unpack (`unpack.py`).** Inspects archive layout and class constant pools: encrypted /
 non-class `.class` entries, nested archives, opaque resources (unknown suffix), high-entropy
@@ -132,24 +171,93 @@ or execute anything.
   must equal it), `max_stack`/`max_locals` (default preserve originals), `keep_code_attributes`
   (default false). When false, **all Code sub-attributes are dropped** — including
   StackMapTable, LineNumberTable, LocalVariableTable — because their offsets describe the old
-  code. No StackMapTable is generated, so branchy replacements fail `-Xverify:all`.
+  code. No StackMapTable is generated, so every `method_body` replacement is pre-flight checked
+  by `validate_replacement_code` (raises `RuleError`, a `ValueError`): it decodes the full
+  opcode length table (incl. `wide` and aligned `tableswitch`/`lookupswitch`), rejects
+  truncated/unknown/reserved opcodes and branch targets that miss instruction boundaries, and
+  rejects control-flow opcodes (`if*`, `goto(_w)`, `jsr(_w)`, `ret`, `ifnull`/`ifnonnull`,
+  switches) unless `keep_code_attributes: true`. Straight-line bodies (`04ac`, branches via
+  `athrow`, `ldc*`, `invoke*`, ...) pass without it.
 - `string_constant` — repoints matching `CONSTANT_String` entries at a fresh `CONSTANT_Utf8`
   holding `to` (max 65535 modified-UTF-8 bytes); other users of the old Utf8 are untouched.
   Fields: `from`, `to`, optional `class`, optional `entry`, optional `limit`.
 
 Result carries `applied[]` (rule, class, original code hex/limits or original string+CP
-indices, patched values), `skipped[]`, `errors[]`, `applied_count`, `skipped_count`,
-`error_count`, `changed_classes`, `changed_entries`, `patched_jar`, `patched_sha256`, `ok`.
-`ok` currently means "no rule errors" — a run where zero rules matched (`skipped` only) can
-still be `ok: true`. The engine is not signature-aware: patching a signed jar leaves
-`META-INF/*.SF/*.RSA` stale and invalidates the signature.
+indices, patched values), `skipped[]`, `missed[]`, `errors[]`, `applied_count`,
+`missed_count`, `skipped_count`, `error_count`, `changed_classes`, `changed_entries`,
+`patched_jar`, `patched_sha256`, `status`, `ok`, `signature_entries`, `signature_invalidated`.
+Every non-applied record carries `outcome: "missed" | "skipped"`; `skipped_count` counts only
+skipped-by-design (`no_change`, `limit_reached`, or a miss on an `"optional": true` rule).
+`status` is one of `error|missed|empty|noop|applied` and `ok` is true only for `applied`/`noop`:
+zero rules -> `empty`, `ok: false`; any miss -> `ok: false`, `status: "missed"` (the applied
+subset jar is still written). The engine is signature-aware only in detection: it lists
+top-level `META-INF` signature entries (`.SF/.RSA/.DSA/.EC/SIG-*`), sets
+`signature_invalidated: true` only when bytes actually changed, and warns on stderr — it does
+not update digests or re-sign, so a patched signed jar's signature no longer verifies.
+
+**decrypt / rewrite (`decrypt.py`, `rewrite.py`).** `evaluate(jar)`
+(exposed as the `decrypt <jar>` CLI command, §2) harvests pure static string-decryptor candidates
+via the transforms inventory and their materialisable call-site arguments, then tries two
+engines per candidate in order: (1) `interpret`, a small in-process JVM interpreter for the
+straight-line/loop subset (int/byte/char arithmetic, array load/store, locals, branches;
+unsupported opcodes, non-whitelisted calls or budget exhaustion fail cleanly as
+`supported: false` — it evaluates bytecode, jar classes never execute in-process); (2) `jvm`,
+a forked sandboxed JVM harness (separate `java` process, wall-clock timeout, heap cap, killed
+on timeout) that only invokes the requested decryptor methods reflectively. It returns a facts
+report only (`{version, stage: "decrypt", decryptors_found, evaluated, jobs[]}`; bounds:
+`MAX_CLASSES` 5000, `MAX_DECRYPTORS` 256, `MAX_CALL_SITES` 512, `STEP_BUDGET` 200000,
+`JVM_TIMEOUT_S` 20, deadline `XTRAX_DECRYPT_DEADLINE_S` default 300 s). Candidate shapes include
+the ZKM family (DES lookup `(IJ)`, cached `String[]` getter, `(String,int)` char[] helper,
+StringBuilder builder, invokedynamic concat, bytes-to-chars) via a narrow supplemental matcher
+(`_extra_decryptor_shape`) mirrored in `transforms._scan_method` for the fingerprint stage; the
+cached-getter arm requires a same-class decoder call or xor witness so plain `String[]` lookups
+(fabric-loader `singleCharStrings`) do not flag. `rewrite` then replaces only proven-constant
+straight-line decryptor call sites with width-preserving `ldc` + nop padding and skips/counts
+unknown, interior-target, and StackMapTable-unsafe sites. On the skid corpus, decrypt recovers
+plaintexts including `SHA-256`, `licensed to `, `unlicensed copy`, `TRIAL`, `basic`,
+`enterprise`; rewrite replaced 7 sites (javap-verified) and skipped 39 runtime-key sites.
+
+**deflatten (`deflatten.py`).** `deflatten_jar(jar, out_jar)` linearizes methods whose body is a
+dispatcher loop (switch on a state local, case blocks ending in const-state-store + goto
+dispatcher) when the state graph is acyclic-through-dispatcher: blocks are emitted in successor
+order with the dispatcher/state machinery removed. Refusals (StackMapTable present, interior
+branch targets, misaligned handlers, unreached blocks, cyclic state graph, unmodelled stack
+depth) leave the method untouched and are counted by reason in the report; nothing is partially
+rewritten. Proven on a synthetic `println(42)/println(7)` chain: flattened fixture and
+deflattened output both print `42,7` (`test_deflatten.py`, including a CLI roundtrip).
+
+**dump (`dump.py` + `sandbox.py`).** `dump_jar` runs the jar under the `xtrax.dump` agent
+through the sandbox harness (timeout kill-tree, output caps, env allowlist, throwaway cwd);
+network isolation is honestly reported as `none-process-env-only`, not enforced. Preflight is
+static-only; `require_ack=True` with `ack=False` refuses with `failure="preflight"` only when
+warnings exist.
 
 **decompile (`decompile.py`).** Engines run in parallel (one JVM per engine, `-Xmx2g`), each
 over the whole jar into `decompile-<engine>/src`: Vineflower 1.12.0, CFR 0.152, Procyon 0.6.0,
 jadx 1.5.7 (`jadx.cli.JadxCLI --no-res`). Timeouts: vineflower/cfr/jadx 900 s, procyon 300 s.
-Procyon has no class-count cut-off in the current code. Each engine's tree is normalized,
+Procyon has no class-count cut-off in the current code. Before any engine launches, a
+pre-flight guard measures the jar from its zip central directory only (`check_limits` /
+`limits_from_env`): `XTRAX_MAX_CLASSES` (default 5000), `XTRAX_MAX_JAR_BYTES` (200 MB),
+`XTRAX_MAX_UNCOMPRESSED_BYTES` (1 GB), `XTRAX_MAX_ENTRIES` (200000); empty/non-int/non-positive
+env values fall back to the default. Over any limit it returns the normal stage shape with
+`limited: true`, `ok: false`, empty `engines`, `merged.dir: null`, and a `note` naming each
+tripped limit and its measured value — no engine, thread, or output dir is created.
+`ENGINE_CAPABILITIES` routing then skips engines whose declared `max_major` (vineflower 65,
+cfr 62, procyon 61, jadx 65) is below the jar's newest major, recording `skipped_engines`
+(reason `class_major_above_engine_cap`); when *no* requested engine can read the major it sets
+`capability_fallback: true` and runs them all anyway (caps are conservative routing hints —
+see the evidence comments in `decompile.py`). Per-class failures are classified by
+`classify_failure` from observed engine output into the closed set `unsupported_class_version`,
+`out_of_memory`, `verify_error`, `timeout`, `engine_crash`, `no_classes`, `not_emitted`,
+`unknown`; the report carries `failure_reasons` counts plus a `failures` list capped at 200
+(`MAX_FAILURE_ENTRIES`) with `failures_truncated` overflow. Each engine's tree is normalized,
 then verified; the engine record stores rc/timed_out, file counts, normalize summary, verify
-summary and `source_error_files`. Merge walks jar classes in sorted order and picks the first
+summary and `source_error_files`. Illegal JVM class names (e.g. `*cerium/...`, `*sample/Hash`)
+are sanitized into a rewritten jar before engines run (`sanitize_class_key` /
+`build_name_sanitization` / `write_sanitized_jar`): `*sample/Hash` -> `_sample/Hash`; the report
+carries `name_sanitization` and `sanitized_strings_untouched`, merge/retry indexes translate
+sanitized keys back to jar keys, and string constants are never rewritten. A synthetic star jar
+decompiles 5/5 classes with 0 unresolved. Merge walks jar classes in sorted order and picks the first
 engine in cascade order whose normalized file for that class has **no** source errors; a
 class with no clean candidate gets the least-error candidate marked as best effort; inner
 classes whose outer class was chosen are skipped; the rest are `unresolved_classes`. The
@@ -195,9 +303,38 @@ waits at most 30 s (`wait_seconds`), source slices cap at 400 lines, tool result
 
 **Rust driver (`xtrax/src/`).** Crate `xtrax` 0.2.0, deps `flate2` and `serde_json`, release
 profile size-optimised (`opt-level = "s"`, LTO, strip, panic=abort). Built release binary
-`xtrax/target/release/xtrax.exe` is 329,728 bytes. Implements only `xtrax info` and
-`xtrax scan <jar>` — SHA-256, zip reading, classfile parse and fingerprint; it reads
-`rules/fingerprint.json` from cwd/relative paths. No decompile, unpack, patch or MCP in Rust.
+`xtrax/target/release/xtrax.exe` measured 485,376 bytes on 2026-12-22. Commands are
+`[info, scan, ui]` (`main.rs`): `info` and `scan <jar>` cover SHA-256, zip reading, classfile
+parse and fingerprint; it reads `rules/fingerprint.json` from cwd/relative paths. `ui`
+(`src/ui.rs`) is an embedded std-only HTTP server bound to `127.0.0.1` (default port 8765,
+`--port N`; opens a browser unless `XTRAX_UI_NO_BROWSER=1`) serving the embedded fingerprint
+console page at `GET /` plus `GET /api/status` (uptime/request count), `GET /api/jars`
+(`corpus/` recursive + `tools/fixtures/` top-level, capped at 200), `GET /api/manifest`
+(machine-readable endpoint list), and `GET|POST /api/scan` (GET takes `?path=`; POST takes a
+JSON `{"path": ...}` body, which is what the page's JS sends). The scan payload is
+fingerprint-only: the Python `transforms` inventory is Python-scan-only (the Rust parity test
+strips it). No decompile, unpack, patch or MCP in Rust. No raven-branded redesign is present
+in `ui.rs` as read on 2026-12-22 — the page above is the current embedded console; any such
+redesign is still pending.
+
+**Matrix harness + fixture lock (`matrix.py`, `corpus/matrix/`, `scripts/`).**
+`xtraxlib/matrix.py` reads a v1 manifest of fixtures with explicit per-stage expectations
+(dotted paths into stage JSON, one operator each: `equals`/`not_equals`/`contains`/`min`/
+`max`/`exists`), runs the real CLI per stage (auto-adding `decompile` when `normalize`/`verify`
+is referenced), and writes a factual report (exit 0 only when every fixture passes).
+`corpus/matrix/manifest.json` pins the 3 corpus jars (report `work/matrix/report.json`:
+**3/3 passed**, generated 2026-12-22) and `corpus/matrix/generated/manifest.json` covers the
+**11/11** generated fixtures built by `scripts/make_fixtures.py` (Java 8/11/17/21, modular,
+multi-release, signed, nested, malformed, empty, resources-only; jars gitignored, generator
+in `scripts/`). `corpus/matrix/download.json` locks 8 real-world fixtures (guava 33.4.0-jre,
+kotlin-stdlib 2.1.0, asm 9.7.1, fabric-loader 0.16.10, neoforge 21.1.72 universal,
+kotlin-compiler-embeddable 2.1.0, plus the local Branchlock/Skidfuscator samples) by
+URL/sha256/size; `scripts/fetch_fixtures.py` downloads missing ones into gitignored
+`tools/fixtures/`, verifies sha256/size, and reports `--offline`/`--verify-only` absences as
+skipped rather than errors. Shared zip edge cases (duplicates first-wins, backslash names,
+unsafe paths reported never extracted, `module-info`, multi-release precedence newest
+<= runtime major, encrypted members classified not crashed, zip64 via `zipfile`) live in
+`xtraxlib/zip.py` and are wired into scan/unpack/class iteration (§5, `test_zip.py`).
 
 **Dashboard (`progress_server.py`).** `python xtrax\progress_server.py --port 8765 --host
 127.0.0.1 --open`. Serves `progress.html` at `/` and recomputed JSON at `/api/status`
@@ -211,26 +348,41 @@ cache, run, unpack_deobf, patch, mcp, autoupdate, rust_exe). Overall grade is th
 
 ## 5. Tests
 
-`xtrax/tests/` — 12 files plus `conftest.py`:
+`xtrax/tests/` — 26 files plus `conftest.py`, **359 pytest items** collected and **359 passed**
+on 2026-12-22 (`python -X utf8 -m pytest xtrax\tests -o addopts="" --collect-only -q` with the
+Python 3.11 exe in §8 -> `359 tests collected`; counts below are collected items, parametrized
+cases expanded, from that same collect-only run; full-suite result `359 passed`).
 
-| File | Covers |
-|---|---|
-| `test_cache.py` | cache key/mismatch/wipe semantics |
-| `test_classfile_fuzz.py` | adversarial/truncated class parser inputs (only ClassFormatError allowed) |
-| `test_cli.py` | CLI JSON contract and flags |
-| `test_decompile.py` | engine command construction / cascade helpers |
-| `test_fingerprint.py` | fingerprint verdicts + rules on corpus jars |
-| `test_mcp.py` | MCP stdio initialize/list/call/job flow |
-| `test_normalize.py` | name map rules and tree rewrite |
-| `test_patch.py` | patch rules, artifacts, odd inputs |
-| `test_rust_scan.py` | Rust scan parity with Python oracle (skipped if binary not built) |
-| `test_unpack.py` | loader/packer detection and extraction |
-| `test_updater.py` | Ed25519 manifest, staging, rollback |
-| `test_verify.py` | diagnostic classification and summary |
+| File | Items | Covers |
+|---|---:|---|
+| `test_cache.py` | 4 | cache key/mismatch/wipe semantics |
+| `test_classfile_fuzz.py` | 40 | adversarial/truncated class parser inputs (only ClassFormatError allowed) |
+| `test_cli.py` | 8 | CLI JSON contract and flags |
+| `test_decompile.py` | 4 | engine command construction / cascade helpers |
+| `test_decompile_capabilities.py` | 9 | `ENGINE_CAPABILITIES` routing, skipped engines, fallback |
+| `test_decompile_failures.py` | 12 | failure classification (`classify_failure`, caps) |
+| `test_decompile_guard.py` | 13 | pre-flight limits env vars + limited cascade report |
+| `test_fingerprint.py` | 8 | fingerprint verdicts + rules on corpus jars |
+| `test_fixtures_fetch.py` | 6 | fixture-download lock, offline/verify-only, hash checks |
+| `test_jar_fuzz.py` | 11 | no-crash contract over seeded mutated jars (scan/unpack/patch/decompile) |
+| `test_matrix.py` | 33 | matrix manifest/expectation/report harness |
+| `test_mcp.py` | 6 | MCP stdio initialize/list/call/job flow |
+| `test_normalize.py` | 8 | name map rules and tree rewrite |
+| `test_patch.py` | 110 | patch rules, artifacts, odd inputs, `validate_replacement_code`, honest `ok`/`status` |
+| `test_rust_scan.py` | 7 | Rust scan parity with Python oracle (whole module **skipped if binary not built**) |
+| `test_decrypt.py` | 6 | decryptor harvest/interpreter/harness + ZKM shapes |
+| `test_deflatten.py` | 3 | dispatcher-chain linearization, stackmap refusal, CLI roundtrip run-output equality |
+| `test_dump.py` | 4 | synthetic dump agent + preflight ack gate |
+| `test_rewrite.py` | 4 | proven-constant call-site rewriting |
+| `test_rewrite_audit.py` | 7 | rewrite audit repros |
+| `test_sandbox.py` | 4 | sandbox timeout/env/cap harness |
+| `test_transforms.py` | 20 | transform detectors (incl. ZKM string-param/cached-getter pins), budgets/`truncated`, generic fallback calibration |
+| `test_unpack.py` | 8 | loader/packer detection and extraction |
+| `test_updater.py` | 7 | Ed25519 manifest, staging, rollback |
+| `test_verify.py` | 5 | diagnostic classification and summary |
+| `test_zip.py` | 12 | zip edge cases: zip64, dupes, backslashes, unsafe, module-info, MR precedence, encrypted |
 
-Last run on 2026-12-22: `python -m pytest xtrax/tests -q` -> **145 passed in 38.48s**
-(count rose from 114 to 145 during the same day as parallel builders added tests; re-run to
-get the current number).
+`test_decrypt.py`, `test_rewrite.py`, `test_deflatten.py`, `test_dump.py`, `test_sandbox.py`, and `test_rewrite_audit.py` cover the decrypt/rewrite/deflatten/dump stages (§3).
 
 ---
 
@@ -240,18 +392,20 @@ get the current number).
 |---|---|---|
 | Plain jars | Works | Corpus `corpus/plain/sample.jar` (7 classes) runs scan -> cascade -> normalize -> verify end to end. |
 | 3 known families: plain, Branchlock, Skidfuscator | Fingerprint works on corpus | `sample-bl.jar` -> branchlock 0.88 + `synthetic-classes`; `sample-skid.jar` -> skidfuscator 0.86; `sample.jar` -> unmarked 0.2 (expected). 15 marker rules exist but only these 3 families have corpus jars; see `work/corpus_benchmark.json`. |
-| Unknown / renamed obfuscators | Heuristic only | No rule fire -> `unmarked` 0.2, or heuristic `renamed` 0.35 / `custom-loader` 0.45 / `encrypted-loader` 0.55. No structural decryptor-shape detector. |
-| Packed / encrypted classes | Detected, not recovered | `unpack` flags encrypted entries, nested archives, opaque/high-entropy resources and can extract them; nothing is decrypted, no deobfuscation passes are wired (BReversed/JavaDeobfuscator/Threadtear/JBSE are only in the tool registry). |
-| Signed jars | Not signature-aware | No code reads `META-INF/*.SF/*.RSA`; `patch` rewrites classes without updating digests and therefore invalidates the signature. The patched jar still runs normal class loading. |
+| Unknown / renamed obfuscators | Heuristic + transforms | No rule fire -> `encrypted-loader` 0.55 / `custom-loader` 0.45 first, then `generic-obfuscated` when the transforms score >= 0.45 (confidence `min(0.8, 0.3+0.5*score)`), then `renamed` 0.35, else `unmarked` 0.2. Transforms sampling is bounded (5000 classes / 64 MiB code) and discloses truncation; a truncated inventory can miss detectors past the bound. |
+| Packed / encrypted classes | Detected; strings/decryptors recovered where provable | `unpack` flags encrypted entries, nested archives, opaque/high-entropy resources and can extract them; `decrypt`+`rewrite` recover proven-constant string decryptors in place; `dump` can collect loaded class bytes from a sandboxed run. Full packed-jar unpacking (custom loaders, VM-protected bytecode) is still not wired. |
+| Signed jars | Detected, not re-signed | `patch` lists `META-INF` signature entries and sets `signature_invalidated` (with a stderr warning) when it changes bytes, but never updates digests or re-signs — the patched jar's signature no longer verifies. It still runs normal class loading. |
 | Kotlin / Scala | Partial | Engines emit Java; `verify` compiles `*.java` with `javac` only; `normalize` rules are Java-identifier specific; Kotlin/Scala metadata is not handled. |
 | JDK 22+ class files | Unproven | `verify.javac_for` picks the smallest installed JDK with `version >= major - 44` (falls back to any installed JDK). Class versions newer than the newest installed JDK have not been tested. |
 | Android (dex/apk/aar) | Unsupported | Only zip/jar archives are read; no dex parser, engines are JVM bytecode only. |
-| Huge jars | Slow / timeout-bound | All engines run in parallel each with `-Xmx2g`; timeouts 900/900/300/900 s, verify 1800 s. A stage that exceeds timeout returns `timed_out: true`. No pre-flight size/class-count guard exists yet (queue item 10). |
+| Huge jars | Guarded, then timeout-bound | Pre-flight limits (§3: `XTRAX_MAX_CLASSES` 5000 / jar 200 MB / uncompressed 1 GB / entries 200000, all env-overridable) return `limited: true` with no engine launch when tripped. Under the limits, all engines run in parallel each with `-Xmx2g`; timeouts 900/900/300/900 s, verify 1800 s. A stage that exceeds timeout returns `timed_out: true`. |
 
-Additional current gaps, explicitly: `run` executes scan + decompile only (not unpack/patch/
-verify); `patch` `ok` does not distinguish "all rules skipped" from "all applied"; there is
-no StackMapTable synthesis; `xtrax.html` is a mockup, not a description of current code.
-`work/improve-queue.md` tracks the open items.
+Additional current gaps, explicitly: `patch` cannot emit branchy replacement bodies without
+`keep_code_attributes` (no StackMapTable synthesis — see `validate_replacement_code`);
+`deflatten` linearizes only acyclic dispatcher chains (no StackMapTable, no interior targets,
+no cyclic state graphs); loop-shaped flattening still needs full CFG reconstruction (§3);
+`xtrax.html` is a mockup, not a description of current code. `work/improve-queue.md` tracks
+the queue (items 1-22 done at last tick; see that file for current state).
 
 ---
 
@@ -267,13 +421,25 @@ no StackMapTable synthesis; `xtrax.html` is a mockup, not a description of curre
 Evidence payloads in `docs/` (`novaclient-*.json`, `sample-plain-run.json`,
 `jarforge-manifest.json`, `mockup.png`) and `work/corpus_benchmark.json`.
 
+Matrix corpus (`corpus/matrix/`, §4): `manifest.json` (the 3 jars above, pinned sha256),
+`generated/` (11 jars from `scripts/make_fixtures.py`; jars gitignored), `download.json`
+(8 pinned real-world fixtures fetched to `tools/fixtures/` by `scripts/fetch_fixtures.py`),
+`PLANNED.md`. Reports land in `work/matrix/report.json` (3/3) and the generated-manifest
+report (11/11), both generated 2026-12-22.
+
 ---
 
 ## 8. Environment and gotchas
 
 - Python 3.11 at `C:\Users\Daniel\AppData\Local\Programs\Python\Python311\python.exe`; stdlib
-  only at runtime. `pyproject.toml` declares ruff config (`E/F/I/UP/B`, line-length 100,
-  py311; `UP045` ignored, per-file ignores for files owned by parallel builders).
+  only at runtime. Name that exe explicitly for pytest: bare `python` on this box resolved to
+  a venv without pytest during the 2026-12-22 doc pass. `pyproject.toml` declares ruff config
+  (`E/F/I/UP/B`, line-length 100, py311; `UP045` ignored, per-file ignores for files owned by
+  parallel builders).
+- Runtime env knobs: decompile pre-flight `XTRAX_MAX_CLASSES` / `XTRAX_MAX_JAR_BYTES` /
+  `XTRAX_MAX_UNCOMPRESSED_BYTES` / `XTRAX_MAX_ENTRIES` (§3), `XTRAX_RUNTIME_MAJOR` for
+  multi-release precedence in `zip.py` (default 65), `XTRAX_NO_UPDATE` for the updater, and
+  `XTRAX_UI_NO_BROWSER=1` to stop the Rust `ui` command opening a browser.
 - Engines are looked up in `vendor/jars/`: `vineflower-1.12.0.jar`, `cfr-0.152.jar`,
   `procyon-decompiler.jar`, `jadx-1.5.7-all.jar`. Other registered-but-unwired tools:
   `krak2`, `breversed`, `javadeobf`, `threadtear`, `jbse`, `asm`, `byteman`, `jacoco`, `z3`.

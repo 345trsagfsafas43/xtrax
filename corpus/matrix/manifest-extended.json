@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "id": "nova-client-crackedbydexter",
+      "path": "../NovaClient-CrackedByDexter.jar",
+      "sha256": "6e142fade57e04cb45ba30103561e7dc9f9d84cea66005d4c2491ecb87f9a6b6",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "zkm"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.95},
+        {"stage": "scan", "path": "archive.classes", "min": 882},
+        {"stage": "scan", "path": "transforms.verdict.family", "exists": false},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "cerium",
+      "path": "../cerium.jar",
+      "sha256": "986c318f5c606829b68d87c5318ed53e6058d7eb0272160e3a4ed5a4a234ef8a",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "qprotect"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.95},
+        {"stage": "scan", "path": "archive.classes", "min": 8},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "cerium-payload",
+      "path": "../cerium-payload.jar",
+      "sha256": "0e89627daf4de2d933c150a1808b7fe1a73c4c27ea12be29daddcc5e4394f713",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "qprotect"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.95},
+        {"stage": "scan", "path": "archive.classes", "min": 567},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "kuzi-cracked",
+      "path": "../Kuzi-Cracked.jar",
+      "sha256": "c63f50052cb9ecf06d8f0079d850a00e285bc1881bc1f202c8d8160454943fb2",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "custom-loader"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.45},
+        {"stage": "scan", "path": "archive.classes", "min": 723},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "tuff-client-1.5",
+      "path": "../tuff client v1.5.jar",
+      "sha256": "619dfd1e585b86930e51f406ebfd1a6241285c5a93f44b262c2d385162e9fa99",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.55},
+        {"stage": "scan", "path": "archive.classes", "min": 21},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "vape-client-1.21.1",
+      "path": "../vape-client-1.21.1.jar",
+      "sha256": "8dd778eb1ea533155968cab0f1cf80f9a0d55a44fb238e3aee0a8d5c577e195b",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "archive.classes", "min": 9},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "none"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "donut-client-2.0",
+      "path": "../donut-client-2.0.jar",
+      "sha256": "72500ff10a0a1820cc762aa7faa58c692a7f0333c434b3c855320751bf0cf85e",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "archive.classes", "min": 91},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "none"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "x-client-1.4.0",
+      "path": "../x-client-1.4.0.jar",
+      "sha256": "b8a7f9d16f5559153a17678437e987cd65c2382a88a9cd45af537bdba61558e9",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "archive.classes", "min": 36},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "none"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 69}
+      ]
+    },
+    {
+      "id": "kryptonclient-1.21.11",
+      "path": "../kryptonclient-1.21.11.jar",
+      "sha256": "8d8f43bab2960dab5071ac817eff3ee50f904759f2d1c15bd3f59e76b948def3",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.8},
+        {"stage": "scan", "path": "archive.classes", "min": 499},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    },
+    {
+      "id": "feint-client-1.21.11",
+      "path": "../feint-client-1.21.11.jar",
+      "sha256": "c101bc4d9c56ad138efcff5fb3befbcf3b8587a227d979687de06cc9d2d83683",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "archive.classes", "min": 1177},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "none"},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
+      ]
+    }
+  ]
+}

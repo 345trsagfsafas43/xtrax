@@ -38,7 +38,7 @@ def test_missing_jar_emits_json_error_and_exit_1() -> None:
     proc = _run("scan", str(missing))
     assert proc.returncode == 1
     payload = json.loads(proc.stdout)
-    assert payload["stage"] == "scan"
+    assert payload["stage"] == "fingerprint"
     assert "jar not found" in payload["error"]
     assert "jar not found" in proc.stderr
 

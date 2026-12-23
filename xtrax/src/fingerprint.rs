@@ -11,6 +11,46 @@ use std::time::Instant;
 const MARKER_MAGIC: [u8; 4] = [0xCA, 0xFE, 0xBA, 0xBE];
 const MAX_GLOBAL_TOKENS: usize = 400_000;
 
+fn normalize_entry_name(name: &str) -> String {
+    name.replace('\\', "/")
+}
+
+fn multi_release_parts(name: &str) -> Option<(u32, String)> {
+    let norm = normalize_entry_name(name);
+    let rest = norm.strip_prefix("META-INF/versions/")?;
+    let (version, inner) = rest.split_once('/')?;
+    if inner.is_empty() || !version.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let value: u32 = version.parse().ok()?;
+    if value == 0 {
+        return None;
+    }
+    if inner.split('/').any(|part| part == "..") {
+        return None;
+    }
+    Some((value, inner.to_string()))
+}
+
+fn is_unsafe_name(name: &str) -> bool {
+    let norm = normalize_entry_name(name);
+    if norm.starts_with('/') {
+        return true;
+    }
+    if norm.len() >= 2 && norm.as_bytes()[1] == b':' {
+        return true;
+    }
+    norm.split('/').any(|part| part == "..")
+}
+
+fn runtime_major() -> u32 {
+    std::env::var("XTRAX_RUNTIME_MAJOR")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| *value >= 45)
+        .unwrap_or(65)
+}
+
 fn round_to(v: f64, digits: i32) -> f64 {
     // Match Python's round(): decimal conversion with ties-to-even.
     match format!("{:.*}", digits.max(0) as usize, v).parse::<f64>() {
@@ -285,6 +325,95 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
     let size = data.len() as u64;
     let sha = sha256_bytes(&data);
     let archive = Archive::open(data)?;
+    let runtime = runtime_major();
+    let runtime_release = runtime - 44;
+    let mut duplicate_entries: Vec<String> = Vec::new();
+    let mut unsafe_entries: Vec<String> = Vec::new();
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut groups: HashMap<String, Vec<(usize, String, Option<u32>)>> = HashMap::new();
+    let mut group_order: Vec<String> = Vec::new();
+    for (idx, entry) in archive.entries.iter().enumerate() {
+        if entry.is_dir {
+            continue;
+        }
+        let norm = normalize_entry_name(&entry.name);
+        if seen_names.contains(&norm) && !duplicate_entries.contains(&norm) {
+            duplicate_entries.push(norm.clone());
+        }
+        seen_names.insert(norm.clone());
+        if is_unsafe_name(&entry.name) && !unsafe_entries.contains(&norm) {
+            unsafe_entries.push(norm.clone());
+        }
+        if !norm.ends_with(".class") || norm.ends_with('/') {
+            continue;
+        }
+        let (base, version) = match multi_release_parts(&norm) {
+            Some((value, inner)) => (inner, Some(value)),
+            None => (norm.clone(), None),
+        };
+        if !groups.contains_key(&base) {
+            group_order.push(base.clone());
+        }
+        groups.entry(base).or_default().push((idx, norm, version));
+    }
+    let mut selected: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut mr_selected: Vec<Value> = Vec::new();
+    let mut mr_skipped: Vec<Value> = Vec::new();
+    let mut module_info_entries: Vec<String> = Vec::new();
+    for base in &group_order {
+        let mut base_entry: Option<(usize, String)> = None;
+        let mut best: Option<(u32, usize, String)> = None;
+        if let Some(members) = groups.get(base) {
+            for (idx, norm, version) in members {
+                match version {
+                    None => {
+                        if base_entry.is_none() {
+                            base_entry = Some((*idx, norm.clone()));
+                        }
+                    }
+                    Some(value) => {
+                        if *value <= runtime_release {
+                            let take = match &best {
+                                None => true,
+                                Some((best_version, _, _)) => value > best_version,
+                            };
+                            if take {
+                                best = Some((*value, *idx, norm.clone()));
+                            }
+                        } else {
+                            mr_skipped.push(json!({
+                                "entry": norm,
+                                "base": base,
+                                "version": value,
+                                "runtime_major": runtime
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        let winner = match (best, base_entry) {
+            (Some((value, idx, norm)), _) => {
+                mr_selected.push(json!({
+                    "entry": norm,
+                    "base": base,
+                    "version": value,
+                    "runtime_major": runtime
+                }));
+                Some((idx, norm))
+            }
+            (None, Some(pair)) => Some(pair),
+            (None, None) => None,
+        };
+        if let Some((idx, norm)) = winner {
+            selected.insert(idx);
+            if norm.rsplit('/').next() == Some("module-info.class")
+                && !module_info_entries.contains(&norm)
+            {
+                module_info_entries.push(norm);
+            }
+        }
+    }
 
     let mut encrypted: Vec<Value> = Vec::new();
     let mut nested: Vec<Value> = Vec::new();
@@ -305,13 +434,14 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
     let mut manifest_entry: Option<Vec<u8>> = None;
     let mut multi_release_classes = 0usize;
 
-    for entry in &archive.entries {
-        let name = &entry.name;
-        if name.starts_with("META-INF/versions/") && name.ends_with(".class") {
-            multi_release_classes += 1;
-        }
+    for (idx, entry) in archive.entries.iter().enumerate() {
+        let norm_name = normalize_entry_name(&entry.name);
+        let name = &norm_name;
         if entry.is_dir {
             continue;
+        }
+        if name.ends_with(".class") && multi_release_parts(name).is_some() {
+            multi_release_classes += 1;
         }
         if name == "META-INF/MANIFEST.MF" {
             if let Ok(raw) = archive.read(entry) {
@@ -330,6 +460,18 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
         }
         if !name.ends_with(".class") {
             resource_count += 1;
+            continue;
+        }
+        if !selected.contains(&idx) {
+            continue;
+        }
+        if entry.flags & 0x1 != 0 {
+            encrypted.push(json!({
+                "entry": name,
+                "bytes": entry.uncompressed_size,
+                "head": "",
+                "encrypted": true
+            }));
             continue;
         }
         let bytes = match archive.read(entry) {
@@ -355,9 +497,6 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
                 continue;
             }
         };
-        if name.starts_with("META-INF/versions/") {
-            continue;
-        }
         inc(&mut version_hist, &parsed.major.to_string());
         let package = parsed.package();
         inc(&mut package_hist, &package);
@@ -713,6 +852,12 @@ pub fn scan(jar: &Path, rules: &Value) -> Result<Value, String> {
             "classes": total_classes,
             "resources": resource_count,
             "multi_release_classes": multi_release_classes,
+            "multi_release_selected": mr_selected,
+            "multi_release_skipped": mr_skipped,
+            "runtime_major": runtime,
+            "duplicate_entries": duplicate_entries,
+            "unsafe_entries": unsafe_entries,
+            "module_info_entries": module_info_entries,
             "nested_archives": nested,
             "encrypted_entries": encrypted.iter().take(50).collect::<Vec<_>>(),
             "encrypted_entry_count": encrypted.len(),

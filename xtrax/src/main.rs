@@ -6,6 +6,7 @@
 mod classfile;
 mod fingerprint;
 mod sha256;
+mod ui;
 mod zip;
 
 use serde_json::{json, Value};
@@ -41,7 +42,7 @@ fn cmd_info() -> Value {
         "binary": "xtrax-rs",
         "version": VERSION,
         "root": root,
-        "commands": ["info", "scan"],
+        "commands": ["info", "scan", "ui"],
         "native": true
     })
 }
@@ -73,6 +74,8 @@ fn fail(stage: &str, message: &str) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut positional: Vec<&str> = Vec::new();
+    let mut ui_port: u16 = 8765;
+    let mut ui_port_error: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -83,10 +86,25 @@ fn main() -> ExitCode {
             "--help" | "-h" => {
                 emit(&json!({
                     "stage": "help",
-                    "usage": "xtrax [--out PATH] <info|scan JAR>",
-                    "commands": ["info", "scan"]
+                    "usage": "xtrax [--out PATH] <info|scan JAR|ui [--port N]>",
+                    "commands": ["info", "scan", "ui"]
                 }));
                 return ExitCode::SUCCESS;
+            }
+            "--port" => {
+                match args.get(i + 1) {
+                    Some(value) => match value.parse::<u16>() {
+                        Ok(parsed) => ui_port = parsed,
+                        Err(_) => {
+                            ui_port_error =
+                                Some(format!("--port expects a port number, got: {value}"));
+                        }
+                    },
+                    None => {
+                        ui_port_error = Some("--port expects a port number".to_string());
+                    }
+                }
+                i += 2;
             }
             "--out" => {
                 i += 2;
@@ -98,7 +116,7 @@ fn main() -> ExitCode {
         }
     }
     let Some(command) = positional.first() else {
-        return fail("cli", "usage: xtrax <info|scan JAR>");
+        return fail("cli", "usage: xtrax <info|scan JAR|ui [--port N]>");
     };
     match *command {
         "info" => {
@@ -115,6 +133,15 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(message) => fail("scan", &message),
+            }
+        }
+        "ui" => {
+            if let Some(message) = &ui_port_error {
+                return fail("ui", message);
+            }
+            match ui::serve(ui_port, find_rules) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail("ui", &e.to_string()),
             }
         }
         other => fail("cli", &format!("unknown command: {other}")),

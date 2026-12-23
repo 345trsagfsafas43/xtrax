@@ -40,6 +40,19 @@ Every applied rule records what it replaced (original code bytes, limits and
 class hash, or original string value and constant-pool indices) alongside the
 patched values in the stage result.
 
+Class model
+-----------
+This module carries its own lossless full class-file reader/writer
+(`_parse_class`/`_write_class`) instead of reusing `classfile.py`. The two have
+different jobs: `classfile.py` is the read-only analysis parser used by
+`scan`/`unpack` (it decodes names, descriptors and attributes and skips code
+arrays), whereas `patch.py` must mutate a class and re-serialize it
+byte-identically when nothing changes, preserving every constant-pool entry,
+unknown attribute and raw byte order. `patch.py`'s model is authoritative for
+mutation; `classfile.py`'s is authoritative for inspection. Neither imports the
+other. The byte-identical round-trip is pinned by
+`test_roundtrip_is_byte_identical_for_plain_classes` in `test_patch.py`.
+
 Outcome semantics
 -----------------
 Each rule ends in exactly one outcome:
@@ -85,6 +98,7 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
+import sys
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -962,6 +976,22 @@ def _member_name(pool: list[Optional[tuple[int, Any]]], index: int) -> str:
 # ── engine ────────────────────────────────────────────────────────────────
 
 
+def _signature_entries(infos: list[zipfile.ZipInfo]) -> list[str]:
+    """Return top-level META-INF signature artifacts (SF/RSA/DSA/EC/SIG-*)."""
+    found: list[str] = []
+    for info in infos:
+        name = info.filename
+        upper = name.upper()
+        if not upper.startswith("META-INF/"):
+            continue
+        rest = upper[len("META-INF/") :]
+        if "/" in rest or not rest:
+            continue
+        if rest.endswith((".SF", ".RSA", ".DSA", ".EC")) or rest.startswith("SIG-"):
+            found.append(name)
+    return found
+
+
 def patch_jar(
     jar: Path,
     rules_path: Path,
@@ -1292,6 +1322,15 @@ def patch_jar(
         if serialized != raws[index]:
             changed[index] = serialized
 
+    signature_entries = _signature_entries(infos)
+    signature_invalidated = bool(changed and signature_entries)
+    if signature_invalidated:
+        print(
+            "xtrax patch: warning: jar is signed; patching changed class bytes, "
+            "so these signature entries no longer verify: " + ", ".join(signature_entries),
+            file=sys.stderr,
+        )
+
     patched_jar: Optional[str] = None
     patched_sha256: Optional[str] = None
     if changed:
@@ -1335,6 +1374,8 @@ def patch_jar(
         "error_count": len(errors),
         "changed_classes": len(changed),
         "changed_entries": [infos[i].filename for i in sorted(changed)],
+        "signature_entries": signature_entries,
+        "signature_invalidated": signature_invalidated,
         "patched_jar": patched_jar,
         "patched_sha256": patched_sha256,
         "ok": ok,

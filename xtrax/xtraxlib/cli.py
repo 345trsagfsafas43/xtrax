@@ -17,17 +17,33 @@ from typing import Any, Optional
 
 from . import (
     decompile as decompile_stage,
+    decrypt as decrypt_stage,
+    deflatten as deflatten_stage,
+    dump as dump_stage,
     fingerprint as fingerprint_stage,
     normalize as normalize_stage,
     patch as patch_stage,
     paths,
+    rewrite as rewrite_stage,
     unpack as unpack_stage,
     verify as verify_stage,
 )
 from .cache import StageCache
 from .util import read_json, sha256_file, write_json
 
-STAGE_NAMES = ("scan", "unpack", "patch", "decompile", "normalize", "verify", "run")
+STAGE_NAMES = (
+    "scan",
+    "unpack",
+    "patch",
+    "decrypt",
+    "rewrite",
+    "deflatten",
+    "dump",
+    "decompile",
+    "normalize",
+    "verify",
+    "run",
+)
 
 
 def _emit(payload: dict[str, Any], out: Optional[Path] = None) -> None:
@@ -209,6 +225,74 @@ def cmd_patch(args: argparse.Namespace) -> dict[str, Any]:
             },
         )
     write_json(work / "patch.json", result)
+    return result
+
+
+def cmd_decrypt(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    _verbose(args, f"evaluating decryptors in {jar.name} ({sha[:12]})")
+    result = decrypt_stage.evaluate(jar)
+    result["cached"] = False
+    write_json(work / "decrypt.json", result)
+    return result
+
+
+def cmd_rewrite(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    _verbose(args, f"rewriting decryptor calls in {jar.name} ({sha[:12]})")
+    report = decrypt_stage.evaluate(jar)
+    write_json(work / "decrypt.json", report)
+    values = rewrite_stage.values_from_report(jar, report)
+    if getattr(args, "out_jar", None):
+        out_jar = Path(args.out_jar).expanduser().resolve()
+    else:
+        out_jar = work / (jar.stem + "-rewritten.jar")
+    result = rewrite_stage.rewrite_jar(jar, values, out_jar)
+    result["decrypt_found"] = report.get("decryptors_found")
+    result["decrypt_evaluated"] = report.get("evaluated")
+    result["cached"] = False
+    write_json(work / "rewrite.json", result)
+    return result
+
+
+def cmd_deflatten(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "out_jar", None):
+        out_jar = Path(args.out_jar).expanduser().resolve()
+    else:
+        out_jar = work / (jar.stem + "-deflattened.jar")
+    _verbose(args, f"deflattening dispatcher chains in {jar.name} ({sha[:12]})")
+    result = deflatten_stage.deflatten_jar(jar, out_jar)
+    result["cached"] = False
+    write_json(work / "deflatten.json", result)
+    return result
+
+
+def cmd_dump(args: argparse.Namespace) -> dict[str, Any]:
+    jar, sha = _prepare(args.jar)
+    work = paths.jar_work_dir(sha)
+    work.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "out_dir", None):
+        out_dir = Path(args.out_dir).expanduser().resolve()
+    else:
+        out_dir = work / "dump" / "classes"
+    _verbose(args, f"dumping loaded classes from {jar.name} ({sha[:12]})")
+    result = dump_stage.dump_jar(
+        jar,
+        out_dir=out_dir,
+        timeout_s=args.timeout,
+        main_class=args.main_class,
+        require_ack=getattr(args, "require_ack", False),
+        ack=getattr(args, "ack", False),
+    )
+    result["cached"] = False
+    write_json(work / "dump.json", result)
     return result
 
 
@@ -443,6 +527,45 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_patch)
     p_patch.set_defaults(func=cmd_patch)
 
+    p_dcy = sub.add_parser("decrypt", help="evaluate static string decryptors in a jar")
+    p_dcy.add_argument("jar")
+    add_common(p_dcy)
+    p_dcy.set_defaults(func=cmd_decrypt)
+
+    p_dump = sub.add_parser(
+        "dump", help="run a jar under the class-dump agent and collect loaded class bytes"
+    )
+    p_dump.add_argument("jar")
+    p_dump.add_argument("--main-class", default=None, help="main class (default: jar manifest)")
+    p_dump.add_argument("--timeout", type=int, default=60, help="target timeout in seconds")
+    p_dump.add_argument("--out-dir", default=None, help="dumped classes directory")
+    p_dump.add_argument(
+        "--require-ack",
+        action="store_true",
+        help="refuse to run when preflight warnings exist unless --ack is given",
+    )
+    p_dump.add_argument(
+        "--ack",
+        action="store_true",
+        help="acknowledge preflight warnings (natives/embedded jars)",
+    )
+    add_common(p_dump)
+    p_dump.set_defaults(func=cmd_dump)
+
+    p_rw = sub.add_parser("rewrite", help="replace constant decryptor calls with ldc plaintexts")
+    p_rw.add_argument("jar")
+    p_rw.add_argument("--out-jar", default=None, help="rewritten jar output path")
+    add_common(p_rw)
+    p_rw.set_defaults(func=cmd_rewrite)
+
+    p_df = sub.add_parser(
+        "deflatten", help="linearize acyclic dispatcher-flattened methods into an output jar"
+    )
+    p_df.add_argument("jar")
+    p_df.add_argument("--out-jar", default=None, help="deflattened jar output path")
+    add_common(p_df)
+    p_df.set_defaults(func=cmd_deflatten)
+
     p_dec = sub.add_parser("decompile", help="run the decompile cascade and verify the merge")
     p_dec.add_argument("jar")
     p_dec.add_argument("--engine", default="auto", choices=("auto",) + decompile_stage.ENGINES)
@@ -497,15 +620,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.no_scan = False
     if not hasattr(args, "engine"):
         args.engine = "auto"
+    stage_name = "fingerprint" if args.command == "scan" else args.command
     try:
         payload = args.func(args)
     except SystemExit as exc:
         message = str(exc) or "could not run"
         print(message, file=sys.stderr)
-        _emit({"stage": args.command, "error": message}, args.out)
+        _emit({"stage": stage_name, "error": message}, args.out)
         return 1
     except Exception as exc:  # noqa: BLE001 - the CLI must always answer with JSON
-        payload = {"stage": args.command, "error": f"{type(exc).__name__}: {exc}"}
+        payload = {"stage": stage_name, "error": f"{type(exc).__name__}: {exc}"}
         _emit(payload, args.out)
         return 1
     _emit(payload, args.out)

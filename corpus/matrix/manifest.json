@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "fixtures": [
+    {
+      "id": "plain-sample",
+      "path": "corpus/plain/sample.jar",
+      "sha256": "d8d495ed331e91d3ba5bf2594927e00584a2a8f0e4360d60d7e45cd219c17273",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "archive.classes", "equals": 7},
+        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "class_version.newest_major", "equals": 52},
+        {"stage": "unpack", "path": "archive.encrypted_class_entry_count", "equals": 0},
+        {"stage": "unpack", "path": "archive.embedded_archive_count", "equals": 0},
+        {"stage": "decompile", "path": "jar_classes", "equals": 7},
+        {"stage": "decompile", "path": "unresolved_classes", "equals": 0},
+        {"stage": "decompile", "path": "merged.files", "equals": 5},
+        {"stage": "normalize", "path": "files", "equals": 5},
+        {"stage": "verify", "path": "summary.ok", "equals": true},
+        {"stage": "verify", "path": "summary.clean_files", "equals": 5}
+      ]
+    },
+    {
+      "id": "branchlock-sample",
+      "path": "corpus/branchlock/sample-bl.jar",
+      "sha256": "fed775b944b03fb1bed04ba576b841071319b860739a826cca83266fad09d363",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "archive.classes", "equals": 7},
+        {"stage": "scan", "path": "verdict.family", "equals": "branchlock"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.88},
+        {"stage": "unpack", "path": "archive.encrypted_class_entry_count", "equals": 0},
+        {"stage": "decompile", "path": "jar_classes", "equals": 7},
+        {"stage": "decompile", "path": "unresolved_classes", "equals": 0},
+        {"stage": "decompile", "path": "merged.files", "equals": 7},
+        {"stage": "normalize", "path": "files", "equals": 7},
+        {"stage": "verify", "path": "summary.ok", "equals": false},
+        {"stage": "verify", "path": "summary.clean_files", "equals": 5},
+        {"stage": "verify", "path": "summary.compilable_files", "equals": 7}
+      ]
+    },
+    {
+      "id": "skidfuscator-sample",
+      "path": "corpus/skidfuscator/sample-skid.jar",
+      "sha256": "674a13d7be42dfcb5bccf1aefb4f5ef688b37d7f9c6ae9423b0938f5a44ed310",
+      "expect": [
+        {"stage": "scan", "path": "stage", "equals": "fingerprint"},
+        {"stage": "scan", "path": "archive.classes", "equals": 8},
+        {"stage": "scan", "path": "verdict.family", "equals": "skidfuscator"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.86},
+        {"stage": "unpack", "path": "archive.encrypted_class_entry_count", "equals": 0},
+        {"stage": "decompile", "path": "jar_classes", "equals": 8},
+        {"stage": "decompile", "path": "unresolved_classes", "equals": 0},
+        {"stage": "decompile", "path": "merged.files", "equals": 6},
+        {"stage": "normalize", "path": "files", "equals": 6},
+        {"stage": "normalize", "path": "tokens_rewritten", "equals": 2},
+        {"stage": "verify", "path": "summary.ok", "equals": false},
+        {"stage": "verify", "path": "summary.clean_files", "equals": 4}
+      ]
+    }
+  ]
+}

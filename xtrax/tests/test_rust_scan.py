@@ -75,7 +75,17 @@ def _py_scan(jar: Path) -> dict:
 
 
 def _strip(payload: dict) -> dict:
-    drop = {"seconds", "jar", "cached", "engine", "error_count", "errors"}
+    drop = {
+        "seconds",
+        "jar",
+        "cached",
+        "engine",
+        "error_count",
+        "errors",
+        # Transform inventory is Python-stage-only for now; the Rust driver
+        # mirrors the original scan contract and does not decode bytecode.
+        "transforms",
+    }
     return {k: v for k, v in payload.items() if k not in drop}
 
 

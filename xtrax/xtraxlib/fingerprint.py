@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
-from . import classfile, paths
+from . import classfile, paths, transforms as transforms_stage, zip as ziputil
 from .classfile import ClassFormatError, parse_class
 from .util import human_bytes, read_json, sha256_file, top_counts
 
@@ -85,18 +85,12 @@ def _structure(classes: dict[str, classfile.ClassInfo]) -> dict[str, Any]:
     method_total = len(methods) or 1
     cls_syn = sum(1 for c in classes.values() if c.access & 0x1000)
     m_syn = sum(1 for m in methods if m[2] & 0x1000)
-    clinit = sum(
-        1 for c in classes.values() if any(m[0] == "<clinit>" for m in c.methods)
-    )
+    clinit = sum(1 for c in classes.values() if any(m[0] == "<clinit>" for m in c.methods))
     srcfile = sum(1 for c in classes.values() if c.source_file)
-    throwable = sum(
-        1 for c in classes.values() if c.super_name == "java/lang/Throwable"
-    )
+    throwable = sum(1 for c in classes.values() if c.super_name == "java/lang/Throwable")
     longs = [s for c in classes.values() for s in c.strings if len(s) >= 6]
     cipher = [
-        s
-        for s in longs
-        if sum(1 for ch in s if ord(ch) > 126 or ord(ch) < 32) / len(s) > 0.25
+        s for s in longs if sum(1 for ch in s if ord(ch) > 126 or ord(ch) < 32) / len(s) > 0.25
     ]
     long_total = len(longs) or 1
     random_cls = sum(
@@ -180,9 +174,7 @@ def _match_evidence(
             value = float(structure.get(metric))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return None
-        matched = (
-            value >= threshold if kind == "structure_at_least" else value <= threshold
-        )
+        matched = value >= threshold if kind == "structure_at_least" else value <= threshold
         if matched:
             return {
                 "kind": kind,
@@ -224,20 +216,33 @@ def scan(jar: Path) -> dict[str, Any]:
 
     with zipfile.ZipFile(jar) as zf:
         entries = zf.infolist()
+        class_plan = ziputil.plan_classes(entries)
         for info in entries:
-            name = info.filename
+            name = ziputil.normalize_entry_name(info.filename)
             if info.is_dir():
                 continue
             lowered = name.lower()
             if lowered.endswith(ARCHIVE_SUFFIXES) and not name.startswith("META-INF/"):
                 nested.append({"entry": name, "bytes": info.file_size})
                 continue
-            if not name.endswith(".class"):
+            if not lowered.endswith(".class"):
                 resource_count += 1
                 continue
+            if id(info) not in class_plan.effective_ids:
+                continue
+            if ziputil.is_zip_encrypted(info):
+                encrypted.append(
+                    {
+                        "entry": name,
+                        "bytes": info.file_size,
+                        "head": "",
+                        "encrypted": True,
+                    }
+                )
+                continue
             try:
-                data = zf.read(name)
-            except (OSError, zipfile.BadZipFile) as exc:
+                data = zf.open(info, "r").read()
+            except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
                 parse_errors.append({"entry": name, "error": f"read error: {exc}"})
                 continue
             if len(data) < 4 or data[:4] != MARKER_MAGIC:
@@ -253,8 +258,6 @@ def scan(jar: Path) -> dict[str, Any]:
                 parsed = parse_class(data)
             except (ClassFormatError, Exception) as exc:  # noqa: BLE001 - parser is strict on purpose
                 parse_errors.append({"entry": name, "error": str(exc)})
-                continue
-            if name.startswith("META-INF/versions/"):
                 continue
             classes[parsed.name] = parsed
             version_hist[parsed.major] += 1
@@ -283,6 +286,10 @@ def scan(jar: Path) -> dict[str, Any]:
     attr_blob = "\n".join(attr_parts)
     manifest = classfile.read_manifest(jar)
     manifest_blob = "\n".join(f"{k}: {v}" for k, v in manifest.items())
+    transform_inventory = transforms_stage.analyze(
+        jar,
+        encrypted_entries=len(encrypted),
+    )
 
     signals: list[dict[str, Any]] = []
     structure = _structure(classes)
@@ -331,9 +338,7 @@ def scan(jar: Path) -> dict[str, Any]:
     tags: list[dict[str, Any]] = []
 
     def tag(tag_id: str, label: str, detail: Any, severity: str = "info") -> None:
-        tags.append(
-            {"id": tag_id, "label": label, "detail": detail, "severity": severity}
-        )
+        tags.append({"id": tag_id, "label": label, "detail": detail, "severity": severity})
 
     if encrypted:
         tag(
@@ -410,10 +415,7 @@ def scan(jar: Path) -> dict[str, Any]:
             "info",
         )
 
-    if (
-        structure["class_synthetic_ratio"] >= 0.8
-        and structure["method_synthetic_ratio"] >= 0.6
-    ):
+    if structure["class_synthetic_ratio"] >= 0.8 and structure["method_synthetic_ratio"] >= 0.6:
         tag(
             "synthetic-classes",
             "most classes and methods carry ACC_SYNTHETIC",
@@ -438,6 +440,10 @@ def scan(jar: Path) -> dict[str, Any]:
         )
     elif loaders:
         family, family_label, confidence = "custom-loader", "custom class loader", 0.45
+    elif transform_inventory["verdict"]["family"] == "generic-obfuscated":
+        family = "generic-obfuscated"
+        family_label = "generic obfuscation transforms"
+        confidence = transform_inventory["verdict"]["confidence"]
     elif total_classes and shape["short_alnum_ratio"] >= 0.7:
         family, family_label, confidence = (
             "renamed",
@@ -465,9 +471,16 @@ def scan(jar: Path) -> dict[str, Any]:
             "multi_release_classes": sum(
                 1
                 for i in entries
-                if i.filename.startswith("META-INF/versions/")
-                and i.filename.endswith(".class")
+                if not i.is_dir()
+                and ziputil.normalize_entry_name(i.filename).endswith(".class")
+                and ziputil.multi_release_parts(i.filename) is not None
             ),
+            "multi_release_selected": class_plan.multi_release_selected,
+            "multi_release_skipped": class_plan.multi_release_skipped,
+            "runtime_major": ziputil.runtime_major(),
+            "duplicate_entries": class_plan.duplicates,
+            "unsafe_entries": class_plan.unsafe,
+            "module_info_entries": class_plan.module_info_entries,
             "nested_archives": nested,
             "encrypted_entries": encrypted[:50],
             "encrypted_entry_count": len(encrypted),
@@ -490,6 +503,7 @@ def scan(jar: Path) -> dict[str, Any]:
             "native_classes": native_classes[:20],
         },
         "attributes": top_counts(dict(attr_hist), 12),
+        "transforms": transform_inventory,
         "signals": signals,
         "tags": tags,
         "verdict": {

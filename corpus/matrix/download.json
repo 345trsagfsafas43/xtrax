@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "dest_dir": "tools/fixtures",
+  "fixtures": [
+    {
+      "id": "guava-33.4.0-jre",
+      "family": "plain-library",
+      "url": "https://repo1.maven.org/maven2/com/google/guava/guava/33.4.0-jre/guava-33.4.0-jre.jar",
+      "file": "guava-33.4.0-jre.jar",
+      "sha256": "b918c98a7e44dbe94ebd9fe3e40cddaadb5a93e6a78eb6008b42df237241e538",
+      "size": 3080298,
+      "entries": 2057,
+      "classes": 2018
+    },
+    {
+      "id": "kotlin-stdlib-2.1.0",
+      "family": "plain-library",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.1.0/kotlin-stdlib-2.1.0.jar",
+      "file": "kotlin-stdlib-2.1.0.jar",
+      "sha256": "d6f91b7b0f306cca299fec74fb7c34e4874d6f5ec5b925a0b4de21901e119c3f",
+      "size": 1690048,
+      "entries": 995,
+      "classes": 935
+    },
+    {
+      "id": "asm-9.7.1",
+      "family": "plain-library",
+      "url": "https://repo1.maven.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar",
+      "file": "asm-9.7.1.jar",
+      "sha256": "8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281",
+      "size": 126093,
+      "entries": 45,
+      "classes": 39
+    },
+    {
+      "id": "fabric-loader-0.16.10",
+      "family": "fabric-loader",
+      "url": "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar",
+      "file": "fabric-loader-0.16.10.jar",
+      "sha256": "23557a7d6da3db971a6f9620cb62e7b6e6d1509f5138ebb87529877d2400e568",
+      "size": 1387408,
+      "entries": 825,
+      "classes": 693
+    },
+    {
+      "id": "neoforge-21.1.72-universal",
+      "family": "neoforge",
+      "url": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.72/neoforge-21.1.72-universal.jar",
+      "file": "neoforge-21.1.72-universal.jar",
+      "sha256": "99edbde5bf306046704d480e3f741a226d55c921f281be5a0441c5d5047ac8ae",
+      "size": 2988382,
+      "entries": 2435,
+      "classes": 1454
+    },
+    {
+      "id": "kotlin-compiler-embeddable-2.1.0",
+      "family": "large-jar",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.1.0/kotlin-compiler-embeddable-2.1.0.jar",
+      "file": "kotlin-compiler-embeddable-2.1.0.jar",
+      "sha256": "c1b139a6f251c3b99e92befa326cb75d93a001d74c3ac601155a8cdb0d253783",
+      "size": 58801389,
+      "entries": 26459,
+      "classes": 25270
+    },
+    {
+      "id": "branchlock-sample",
+      "family": "branchlock",
+      "local_path": "corpus/branchlock/sample-bl.jar",
+      "sha256": "fed775b944b03fb1bed04ba576b841071319b860739a826cca83266fad09d363",
+      "size": 14583
+    },
+    {
+      "id": "skidfuscator-sample",
+      "family": "skidfuscator",
+      "local_path": "corpus/skidfuscator/sample-skid.jar",
+      "sha256": "674a13d7be42dfcb5bccf1aefb4f5ef688b37d7f9c6ae9423b0938f5a44ed310",
+      "size": 43486
+    }
+  ]
+}

@@ -1196,3 +1196,72 @@ def test_cli_patch_missing_rules_exits_1_with_json_error(
     payload = json.loads(capsys.readouterr().out)
     assert payload["stage"] == "patch"
     assert "rules file not found" in payload["error"]
+
+
+def _signed_copy(src: Path, dst: Path) -> Path:
+    import zipfile
+
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info.filename, zin.read(info.filename))
+        zout.writestr("META-INF/TEST.SF", "Signature-Version: 1.0\n")
+        zout.writestr("META-INF/TEST.RSA", b"\x30\x82\x00\x00")
+        zout.writestr("META-INF/versions/9/IGNORED.SF", b"nested")
+    return dst
+
+
+def test_patch_reports_signature_invalidation_and_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    signed = _signed_copy(PLAIN_JAR, tmp_path / "signed.jar")
+    out = tmp_path / "signed-patched.jar"
+    result = patch.patch_jar(signed, ORACLE_RULES, out)
+    assert result["status"] == "applied"
+    assert result["signature_entries"] == ["META-INF/TEST.SF", "META-INF/TEST.RSA"]
+    assert result["signature_invalidated"] is True
+    err = capsys.readouterr().err
+    assert "warning: jar is signed" in err
+    assert "META-INF/TEST.SF" in err and "META-INF/TEST.RSA" in err
+    assert out.is_file()
+
+
+def test_patch_unsigned_jar_has_no_signature_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "unsigned-patched.jar"
+    result = patch.patch_jar(PLAIN_JAR, ORACLE_RULES, out)
+    assert result["signature_invalidated"] is False
+    assert result["signature_entries"] == []
+    assert capsys.readouterr().err == ""
+
+
+def test_patch_signed_jar_with_no_change_not_invalidated(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    signed = _signed_copy(PLAIN_JAR, tmp_path / "signed-unchanged.jar")
+    rules = tmp_path / "optional-miss.json"
+    rules.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "name": "optional miss",
+                "rules": [
+                    {
+                        "id": "nothing",
+                        "kind": "string_constant",
+                        "class": "sample/License",
+                        "entry": "sample/License.class",
+                        "from": "this string does not exist",
+                        "to": "x",
+                        "optional": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = patch.patch_jar(signed, rules, tmp_path / "unchanged-out.jar")
+    assert result["signature_entries"] == ["META-INF/TEST.SF", "META-INF/TEST.RSA"]
+    assert result["signature_invalidated"] is False
+    assert result["patched_jar"] is None
+    assert capsys.readouterr().err == ""

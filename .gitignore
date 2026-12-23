@@ -26,3 +26,6 @@ Thumbs.db
 desktop.ini
 
 .ruff_cache/
+
+# Generated matrix fixtures (reproducible via scripts/make_fixtures.py)
+corpus/matrix/generated/
