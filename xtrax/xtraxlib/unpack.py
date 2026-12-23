@@ -138,6 +138,49 @@ def _sample(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
         return b""
 
 
+def _scuti_xor_key(data: bytes) -> Optional[int]:
+    """Single-byte XOR key recovering a class magic, or None (wave two).
+
+    Scuti (and derivatives: HsGuard, Eskid) pack payloads as blobs whose
+    names and contents are XOR-encrypted with one byte. A blob that starts
+    with ``CAFEBABE ^ key`` for exactly one key in 1..255 is a Scuti-shaped
+    class blob; the same key must also make the name decode plausibly
+    (printable ASCII). Multi-byte keys are out of scope — reported, not
+    guessed.
+    """
+    if len(data) < 4:
+        return None
+    magic = b"\xca\xfe\xba\xbe"
+    key = data[0] ^ magic[0]
+    if key == 0:
+        return None
+    if bytes(b ^ key for b in data[:4]) != magic:
+        return None
+    return key
+
+
+def _scuti_unpack_entry(name: str, data: bytes) -> Optional[dict[str, Any]]:
+    """Try the Scuti blob decode for one non-class entry. Returns a record
+    with the decoded class name + key when the shape matches, else None."""
+    key = _scuti_xor_key(data)
+    if key is None:
+        return None
+    decoded = bytes(b ^ key for b in name.encode("utf-8", "surrogatepass"))
+    try:
+        text = decoded.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not all(32 <= ord(c) < 127 or c in "/._" for c in text):
+        return None
+    return {
+        "entry": name,
+        "xor_key": key,
+        "decoded_name": text,
+        "decoded_class": text[: -len(".class")] if text.endswith(".class") else text,
+        "professional": "scuti-blob",
+    }
+
+
 def _suffix(name: str) -> str:
     base = name.rsplit("/", 1)[-1]
     if "." not in base:
@@ -336,6 +379,7 @@ def analyze(
     suffix_hist: dict[str, int] = collections.Counter()
     class_infos: list[zipfile.ZipInfo] = []
     encrypted_classes: list[dict[str, Any]] = []
+    scuti_blobs: list[dict[str, Any]] = []
     embedded: list[dict[str, Any]] = []
     opaque: list[dict[str, Any]] = []
     scripts: list[dict[str, Any]] = []
@@ -393,6 +437,13 @@ def analyze(
                 continue
 
             sample = _sample(zf, info)
+            # Wave two: Scuti blob packing. The payload is one payload
+            # entry whose bytes XOR-decode (single byte) to a class file,
+            # and whose name XOR-decodes to the original class path.
+            blob = _scuti_unpack_entry(name, sample)
+            if blob is not None:
+                scuti_blobs.append(blob)
+                continue
             if (
                 sample.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
                 and len(sample) >= 22
@@ -447,6 +498,8 @@ def analyze(
 
     if encrypted_classes:
         signal("encrypted-class-entries", 85, len(encrypted_classes))
+    if scuti_blobs:
+        signal("scuti-blob-packing", 80, [b["decoded_class"] for b in scuti_blobs[:8]])
     if embedded:
         signal("embedded-archives", 70, len(embedded))
     if insights["custom_classloaders"]:
@@ -576,6 +629,8 @@ def analyze(
             "encrypted_class_entries": encrypted_classes[:max_list],
             "embedded_archive_count": len(embedded),
             "embedded_archives": embedded[:max_list],
+            "scuti_blob_count": len(scuti_blobs),
+            "scuti_blobs": scuti_blobs[:max_list],
         },
         "loaders": insights,
         "suspicious": {

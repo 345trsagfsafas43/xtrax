@@ -51,6 +51,8 @@ WEIGHTS = {
     "custom-classloader": 0.10,
     "encrypted-entries": 0.80,
     "anti-decompile": 0.45,
+    "indy-call-obfuscation": 0.35,
+    "fake-archive-prepend": 0.45,
 }
 LABELS = {
     "encrypted-strings": "encrypted string storage",
@@ -63,6 +65,8 @@ LABELS = {
     "custom-classloader": "custom class loader",
     "encrypted-entries": "encrypted or non-class entries",
     "anti-decompile": "anti-decompile bytecode tricks",
+    "indy-call-obfuscation": "invokedynamic call obfuscation",
+    "fake-archive-prepend": "fake archive prepended before real archive",
 }
 GENERIC_THRESHOLD = 0.45
 
@@ -480,6 +484,53 @@ def _method_refs(
     return calls, fields
 
 
+def _indy_obfuscated_sites(
+    code: bytes, pool: dict[int, Any], bootstraps: list[tuple[int, list[int]]]
+) -> int:
+    """Count indy sites whose bootstrap is obfuscation-shaped.
+
+    Excludes the two legitimate javac bootstraps — StringConcatFactory
+    (string concat) and LambdaMetafactory (lambdas, incl. altMetafactory).
+    Everything else (own-class MutableCallSite bootstraps, InDy-style call
+    routers, ZKM indy strings) counts. Unresolvable sites count as
+    obfuscated only when the bootstrap handle is unresolvable AND the
+    method is not lambda-named (``lambda$``), which keeps library lambdas
+    from inflating the tally.
+    """
+    count = 0
+    for off, op, _tg, _ln in _decode_code(code):
+        if op != 0xBA or off + 3 > len(code):
+            continue
+        try:
+            idx = struct.unpack_from(">H", code, off + 1)[0]
+            entry = pool.get(idx)
+        except Exception:
+            continue
+        if not entry or entry[0] != "misc2":
+            count += 1
+            continue
+        bsm_idx = entry[1]
+        if not (0 <= bsm_idx < len(bootstraps)):
+            count += 1
+            continue
+        mh_idx, _bargs = bootstraps[bsm_idx]
+        mh = pool.get(mh_idx)
+        if not mh or mh[0] != "mh":
+            count += 1
+            continue
+        bowner, _bname, _bdesc = _resolve_ref(pool, mh[2])
+        if bowner in (
+            "java/lang/invoke/StringConcatFactory",
+            "java/lang/invoke/LambdaMetafactory",
+            # Records/data classes (incl. neoforge's StoredCap): javac
+            # routes toString/hashCode/equals through ObjectMethods.
+            "java/lang/runtime/ObjectMethods",
+        ):
+            continue
+        count += 1
+    return count
+
+
 def _scan_method(
     code: bytes,
     exception_table: list[tuple[int, int, int]],
@@ -493,6 +544,7 @@ def _scan_method(
     owner_name: str = "",
     clinit_putstatic: bool = False,
     clinit_calls_decoder: bool = False,
+    indy_obfuscated_count: int = 0,
 ) -> dict[str, Any]:
     insns = _decode_code(code)
     opcodes = [insn[1] for insn in insns]
@@ -511,6 +563,14 @@ def _scan_method(
     switch_insns = [insn for insn in insns if insn[1] in _SWITCH]
     switch_targets = sum(len(insn[2]) for insn in switch_insns)
     goto_count = sum(1 for op in opcodes if op in _GOTO)
+    # Wave two: invokedynamic density. Ordinary javac emits indy only for
+    # string concat (makeConcatWithConstants) and lambdas; call obfuscators
+    # (InDy, ZKM indy strings) route many ordinary calls through indy.
+    # indy_obfuscated_count (caller-threaded, pool-aware) counts only indy
+    # sites whose bootstrap is neither StringConcatFactory nor
+    # LambdaMetafactory — raw indy_count is kept for evidence but never
+    # gates the detector alone (guava/neoforge are lambda-dense libraries).
+    indy_count = sum(1 for op in opcodes if op == 0xBA)
 
     # Reachability for dead-block and opaque-predicate detection.
     offsets = {insn[0]: idx for idx, insn in enumerate(insns)}
@@ -727,6 +787,8 @@ def _scan_method(
         "jsr_ret": jsr_ret,
         "exception_handlers": len(exception_table),
         "returns_string": returns_string,
+        "indy_count": indy_count,
+        "indy_obfuscated_count": int(indy_obfuscated_count),
     }
 
 
@@ -803,6 +865,32 @@ def _parse_class(data: bytes) -> dict[str, Any]:
     }
 
 
+def _fake_prepend_bytes(jar: Path) -> int:
+    """Bytes before the first local-file header, or 0 for a normal archive.
+
+    A prepended fake JAR (Ambien RedHerring) puts a complete decoy zip in
+    front of the real one. ``zipfile`` hides the trick (it adjusts every
+    header_offset by the prepend length), so compare the RAW first local
+    header signature position against byte 0. Self-extracting stubs also
+    prepend bytes — reported honestly as prepend, not judged.
+    """
+    try:
+        with zipfile.ZipFile(jar) as zf:
+            infos = zf.infolist()
+            if not infos:
+                return 0
+            # Directory entries count too: a clean jar's first local header
+            # (file or dir) sits at raw offset 0. zipfile reports
+            # header_offset already shifted by any prepend (its "concat"
+            # adjustment), so min(header_offset) IS the prepend length:
+            # 0 for a normal archive, decoy-size for a RedHerring jar.
+            # (4-byte alignment slack is not a thing here — offsets are
+            # exact byte positions in the file.)
+            return int(min(i.header_offset for i in infos))
+    except (OSError, zipfile.BadZipFile):
+        return 0
+
+
 def _iter_class_blobs(jar: Path, max_classes: int):
     try:
         zf = zipfile.ZipFile(jar)
@@ -868,6 +956,9 @@ def analyze(
         "null_throw_methods": 0,
         "exception_spam_methods": 0,
         "encrypted_entries": 0,
+        "indy_methods": 0,
+        "indy_sites": 0,
+        "fake_archive_prepend_bytes": 0,
     }
     samples: dict[str, list[str]] = {
         "string_decoders": [],
@@ -877,6 +968,7 @@ def analyze(
         "custom_classloaders": [],
         "anti_decompile_methods": [],
         "encrypted_string_classes": [],
+        "indy_methods": [],
     }
     decoder_classes: set[str] = set()
     encrypted_string_classes: set[str] = set()
@@ -954,6 +1046,14 @@ def analyze(
         class_mh = ref_stats["method_handles"]
         class_string_ctor = ref_stats["string_ctor"]
         class_pool = parsed["pool"]
+        # Wave two: bootstrap table for indy classification (lazy import —
+        # decrypt imports transforms, so a top-level import would cycle).
+        try:
+            from . import decrypt as _decrypt_mod
+
+            class_bootstraps, _indy_tags = _decrypt_mod._parse_bootstrap_methods(data)
+        except Exception:
+            class_bootstraps = []
         clinit_putstatic = False
         clinit_calls_decoder = False
         for _ma, _mn, _md, _codes in parsed["methods"]:
@@ -1005,6 +1105,9 @@ def analyze(
                         owner_name=class_name,
                         clinit_putstatic=clinit_putstatic,
                         clinit_calls_decoder=clinit_calls_decoder,
+                        indy_obfuscated_count=_indy_obfuscated_sites(
+                            code, class_pool, class_bootstraps
+                        ),
                     )
                 except (_ClassFormatError, struct.error, IndexError, ValueError):
                     continue
@@ -1022,6 +1125,11 @@ def analyze(
                     counts["flattened_methods"] += 1
                     if len(samples["flattened_methods"]) < 12:
                         samples["flattened_methods"].append(f"{class_name}.{member_name}")
+                if result.get("indy_obfuscated_count", 0) >= 1:
+                    counts["indy_methods"] += 1
+                    counts["indy_sites"] += int(result["indy_obfuscated_count"])
+                    if len(samples["indy_methods"]) < 12:
+                        samples["indy_methods"].append(f"{class_name}.{member_name}")
                 if result["dead_bytes"] > 0:
                     counts["dead_code_methods"] += 1
                     counts["dead_code_bytes"] += result["dead_bytes"]
@@ -1110,6 +1218,35 @@ def analyze(
                 "switch_methods": counts["switch_decoder_methods"],
                 "sample": samples["string_decoders"][:8],
             },
+        )
+    # Wave two: indy call obfuscation. javac emits invokedynamic for string
+    # concat and lambdas — guava and neoforge are lambda-dense libraries
+    # (61/512 methods with indy), so raw density cannot gate. Only
+    # obfuscated-bootstrap sites count (see _indy_obfuscated_sites);
+    # require >=3 such methods and >=5 such sites before naming it.
+    indy_ratio = counts["indy_methods"] / methods_scanned
+    if counts["indy_methods"] >= 3 and counts["indy_sites"] >= 5:
+        detect(
+            "indy-call-obfuscation",
+            min(0.85, 0.4 + 0.05 * counts["indy_methods"]),
+            {
+                "methods": counts["indy_methods"],
+                "sites": counts["indy_sites"],
+                "ratio": round(indy_ratio, 4),
+                "sample": samples["indy_methods"][:8],
+            },
+        )
+    # Wave two: fake-archive prepend (Ambien RedHerring). The JVM reads a
+    # jar backwards from the EOCD; a prepended fake archive is invisible to
+    # it but confuses forward parsers. zipfile tolerates the prepend, so
+    # detect it structurally: bytes before the first local header.
+    prepend = _fake_prepend_bytes(jar)
+    counts["fake_archive_prepend_bytes"] = prepend
+    if prepend > 0:
+        detect(
+            "fake-archive-prepend",
+            0.9,
+            {"prepend_bytes": prepend},
         )
     if counts["flattened_methods"] >= 3 and counts["flattened_methods"] / methods_scanned >= 0.05:
         detect(

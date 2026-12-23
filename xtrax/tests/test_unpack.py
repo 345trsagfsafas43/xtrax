@@ -105,18 +105,14 @@ def test_embedded_archive_detected_and_extracted(tmp_path: Path) -> None:
 
 
 def test_custom_classloader_detected(tmp_path: Path) -> None:
-    loader_cls = _class_bytes(
-        "pkg/SecretLoader", "java/lang/ClassLoader", extra=("defineClass",)
-    )
+    loader_cls = _class_bytes("pkg/SecretLoader", "java/lang/ClassLoader", extra=("defineClass",))
     jar = _write_jar(
         tmp_path / "loader.jar",
         {"pkg/SecretLoader.class": loader_cls},
     )
     report = unpack.analyze(jar)
     assert "pkg/SecretLoader" in report["loaders"]["custom_classloaders"]
-    assert any(
-        r["token"] == "defineClass" for r in report["loaders"]["define_class_refs"]
-    )
+    assert any(r["token"] == "defineClass" for r in report["loaders"]["define_class_refs"])
     assert report["verdict"]["loader"] == "custom-loader"
     assert report["verdict"]["confidence"] >= 0.75
 
@@ -148,6 +144,27 @@ def test_high_entropy_resource_flagged(tmp_path: Path) -> None:
     report = unpack.analyze(jar)
     assert report["suspicious"]["high_entropy_count"] == 1
     assert report["suspicious"]["high_entropy_resources"][0]["entropy"] >= 7.2
+
+
+def test_scuti_blob_detected(tmp_path: Path) -> None:
+    """Wave two: Scuti packs classes as single-byte-XOR blobs (name and
+    content). The blob must decode to a plausible class path."""
+    raw = _class_bytes("a/Main")
+    key = 0x5A
+    enc_name = "".join(chr(ord(c) ^ key) for c in "a/Main.class")
+    jar = _write_jar(
+        tmp_path / "scuti.jar",
+        {
+            enc_name: bytes(b ^ key for b in raw),
+            "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\r\n\r\n",
+        },
+    )
+    report = unpack.analyze(jar)
+    blobs = report["archive"]["scuti_blobs"]
+    assert len(blobs) == 1, report["archive"]
+    assert blobs[0]["xor_key"] == key
+    assert blobs[0]["decoded_class"] == "a/Main"
+    assert "scuti-blob-packing" in [s["id"] for s in report["signals"]]
 
 
 def test_cli_unpack_json(tmp_path: Path) -> None:

@@ -32,6 +32,26 @@ def _detected_ids(result: dict[str, Any]) -> set[str]:
     return {entry["id"] for entry in result["detected"]}
 
 
+def test_fake_archive_prepend_detected(tmp_path: Path) -> None:
+    """Wave two: Ambien RedHerring — a decoy zip prepended before the real
+    jar. zipfile hides it (concat-adjusted offsets); the detector reports
+    the raw first-header offset. A clean jar must read 0."""
+    import io
+
+    plain = _jar("plain/sample.jar").read_bytes()
+    decoy_buf = io.BytesIO()
+    with zipfile.ZipFile(decoy_buf, "w") as zf:
+        zf.writestr("DECOY.txt", "fake jar, nothing real here" * 4)
+    fake = tmp_path / "fake.jar"
+    fake.write_bytes(decoy_buf.getvalue() + plain)
+    result = transforms.analyze(fake)
+    assert result["counts"]["fake_archive_prepend_bytes"] > 0
+    assert "fake-archive-prepend" in _detected_ids(result)
+    clean = transforms.analyze(_jar("plain/sample.jar"))
+    assert clean["counts"]["fake_archive_prepend_bytes"] == 0
+    assert "fake-archive-prepend" not in _detected_ids(clean)
+
+
 def test_plain_sample_has_no_transforms() -> None:
     result = transforms.analyze(_jar("plain/sample.jar"))
     assert result["version"] == 1
