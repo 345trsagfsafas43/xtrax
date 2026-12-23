@@ -53,6 +53,8 @@ WEIGHTS = {
     "anti-decompile": 0.45,
     "indy-call-obfuscation": 0.35,
     "fake-archive-prepend": 0.45,
+    "native-transpiled-methods": 0.50,
+    "jvmti-runtime-decryption": 0.60,
 }
 LABELS = {
     "encrypted-strings": "encrypted string storage",
@@ -67,6 +69,8 @@ LABELS = {
     "anti-decompile": "anti-decompile bytecode tricks",
     "indy-call-obfuscation": "invokedynamic call obfuscation",
     "fake-archive-prepend": "fake archive prepended before real archive",
+    "native-transpiled-methods": "methods transpiled to native code",
+    "jvmti-runtime-decryption": "JVMTI/agent runtime class decryption",
 }
 GENERIC_THRESHOLD = 0.45
 
@@ -959,6 +963,12 @@ def analyze(
         "indy_methods": 0,
         "indy_sites": 0,
         "fake_archive_prepend_bytes": 0,
+        "native_methods": 0,
+        "native_classes": 0,
+        "native_library_entries": 0,
+        "load_library_refs": 0,
+        "jvmti_agent_refs": 0,
+        "runtime_decrypt_classes": 0,
     }
     samples: dict[str, list[str]] = {
         "string_decoders": [],
@@ -969,6 +979,8 @@ def analyze(
         "anti_decompile_methods": [],
         "encrypted_string_classes": [],
         "indy_methods": [],
+        "native_transpiled": [],
+        "jvmti_decryptors": [],
     }
     decoder_classes: set[str] = set()
     encrypted_string_classes: set[str] = set()
@@ -1071,6 +1083,41 @@ def analyze(
                         clinit_calls_decoder = True
                 except Exception:
                     continue
+        # Wave four: native-transpiled methods (JNIC/JVMTP/JarShield) and
+        # JVMTI runtime decryption (CodeEncryptor+). ACC_NATIVE = 0x0100.
+        # Native methods with no Code attribute are the transpiler shape;
+        # a handful is ordinary JNI (lwgl, libraries) — density gates below.
+        class_native = 0
+        class_loadlib = 0
+        class_jvmti = 0
+        for _ma, _mn, _md, _codes in parsed["methods"]:
+            if _ma & 0x0100:
+                class_native += 1
+        for _idx, _entry in class_pool.items():
+            if not _entry or _entry[0] != "ref":
+                continue
+            _owner, _rn, _rd = _resolve_ref(class_pool, _idx)
+            if _owner == "java/lang/System" and _rn in ("loadLibrary", "load"):
+                class_loadlib += 1
+            if _rn in ("addTransformer", "retransformClasses", "redefineClasses"):
+                class_jvmti += 1
+            if _owner == "java/lang/instrument/Instrumentation" and _rn in (
+                "addTransformer",
+                "retransformClasses",
+                "redefineClasses",
+            ):
+                class_jvmti += 1
+        if class_native:
+            counts["native_methods"] += class_native
+            counts["native_classes"] += 1
+            if len(samples["native_transpiled"]) < 12:
+                samples["native_transpiled"].append(class_name)
+        counts["load_library_refs"] += class_loadlib
+        counts["jvmti_agent_refs"] += class_jvmti
+        if class_jvmti:
+            counts["runtime_decrypt_classes"] += 1
+            if len(samples["jvmti_decryptors"]) < 12:
+                samples["jvmti_decryptors"].append(class_name)
         class_has_decoder = False
         for member_access, member_name, member_desc, codes in parsed["methods"]:
             if budget_exhausted:
@@ -1242,6 +1289,52 @@ def analyze(
     # detect it structurally: bytes before the first local header.
     prepend = _fake_prepend_bytes(jar)
     counts["fake_archive_prepend_bytes"] = prepend
+    # Wave four: native transpilation + JVMTI runtime decryption.
+    # Native methods alone are ordinary JNI in libraries (lwjgl), so the
+    # transpiler detector requires density (>=10 native methods or >=5%
+    # of scanned methods) or a loadLibrary witness alongside natives.
+    # The JVMTI detector needs an Instrumentation transformer witness;
+    # dump (not decompile) is the recovery path for those classes.
+    try:
+        with zipfile.ZipFile(jar) as _zf:
+            counts["native_library_entries"] = sum(
+                1
+                for _i in _zf.infolist()
+                if not _i.is_dir()
+                and ziputil.normalize_entry_name(_i.filename)
+                .lower()
+                .endswith((".dll", ".so", ".dylib", ".jnilib"))
+            )
+    except (OSError, zipfile.BadZipFile):
+        counts["native_library_entries"] = 0
+    native_ratio = counts["native_methods"] / methods_scanned
+    if counts["native_methods"] >= 1 and (
+        counts["native_methods"] >= 10
+        or native_ratio >= 0.05
+        or (counts["load_library_refs"] >= 1 and counts["native_methods"] >= 3)
+    ):
+        detect(
+            "native-transpiled-methods",
+            min(0.9, 0.5 + 0.05 * counts["native_methods"]),
+            {
+                "native_methods": counts["native_methods"],
+                "native_classes": counts["native_classes"],
+                "ratio": round(native_ratio, 4),
+                "load_library_refs": counts["load_library_refs"],
+                "native_library_entries": counts["native_library_entries"],
+                "sample": samples["native_transpiled"][:8],
+            },
+        )
+    if counts["jvmti_agent_refs"] >= 1 and counts["runtime_decrypt_classes"] >= 1:
+        detect(
+            "jvmti-runtime-decryption",
+            min(0.9, 0.5 + 0.1 * counts["jvmti_agent_refs"]),
+            {
+                "agent_refs": counts["jvmti_agent_refs"],
+                "classes": counts["runtime_decrypt_classes"],
+                "sample": samples["jvmti_decryptors"][:8],
+            },
+        )
     if prepend > 0:
         detect(
             "fake-archive-prepend",

@@ -52,6 +52,63 @@ def test_fake_archive_prepend_detected(tmp_path: Path) -> None:
     assert "fake-archive-prepend" not in _detected_ids(clean)
 
 
+def test_native_transpiled_methods_detected(tmp_path: Path) -> None:
+    """Wave four: JNIC/JVMTP shape — many native methods + loadLibrary.
+    Ordinary JNI libraries must stay below the density gate."""
+    src = tmp_path / "NativeProbe.java"
+    body = "public class NativeProbe {\n"
+    body += '  static { System.loadLibrary("probe"); }\n'
+    for i in range(12):
+        body += f"  public native int n{i}();\n"
+    body += "  public static int plain() { return 1; }\n"
+    body += "}\n"
+    src.write_text(body)
+    classes = tmp_path / "nc"
+    classes.mkdir()
+    subprocess.run(
+        [str(JDK21 / "javac.exe"), "-d", str(classes), str(src)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    jar = _compile_probe_jar(tmp_path, classes, "NativeProbe")
+    result = transforms.analyze(jar)
+    assert result["counts"]["native_methods"] >= 10
+    assert "native-transpiled-methods" in _detected_ids(result)
+
+
+def test_jvmti_runtime_decryption_detected(tmp_path: Path) -> None:
+    """Wave four: CodeEncryptor+/JVMTI shape — Instrumentation transformer
+    references mean classes arrive decrypted at runtime; dump is the
+    recovery path, decompile sees ciphertext."""
+    src = tmp_path / "AgentProbe.java"
+    src.write_text(
+        "import java.lang.instrument.Instrumentation;\n"
+        "public class AgentProbe {\n"
+        "  public static void hook(Instrumentation inst) { inst.addTransformer(null, true); }\n"
+        "}\n"
+    )
+    classes = tmp_path / "ac"
+    classes.mkdir()
+    subprocess.run(
+        [str(JDK21 / "javac.exe"), "-d", str(classes), str(src)],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    jar = _compile_probe_jar(tmp_path, classes, "AgentProbe")
+    result = transforms.analyze(jar)
+    assert result["counts"]["jvmti_agent_refs"] >= 1
+    assert "jvmti-runtime-decryption" in _detected_ids(result)
+
+
+def _compile_probe_jar(tmp_path: Path, classes: Path, class_name: str) -> Path:
+    jar_path = tmp_path / f"{class_name}.jar"
+    with zipfile.ZipFile(jar_path, "w") as zf:
+        zf.write(classes / f"{class_name}.class", f"{class_name}.class")
+    return jar_path
+
+
 def test_plain_sample_has_no_transforms() -> None:
     result = transforms.analyze(_jar("plain/sample.jar"))
     assert result["version"] == 1
