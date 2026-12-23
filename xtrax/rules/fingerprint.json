@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "note": "Marker rules are label tests over tokens the jar carries. Each rule names where the marker was observed; a rule without an observation is a hypothesis and is weighted as one.",
+  "version": 2,
+  "note": "Marker rules are label tests over tokens the jar carries. Each rule names where the marker was observed; a rule without an observation is a hypothesis and is weighted as one. Wave 1 (audit follow-up): rules added for the remaining named families in the obfuscator list that leave a name token; families with no token stay covered by the transforms inventory + generic fallback, not by invented markers.",
   "rules": [
     {
       "id": "zkm",
@@ -281,6 +281,326 @@
         {
           "kind": "manifest_value_contains",
           "pattern": "ProGuard"
+        }
+      ]
+    },
+    {
+      "id": "stringer",
+      "label": "Stringer",
+      "weight": 65,
+      "source": "wave-1 hypothesis: Stringer leaves its name in generated decryptor code; token narrowed to the full brand word",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Stringer"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Stringer"
+        }
+      ]
+    },
+    {
+      "id": "binscure",
+      "label": "Binscure",
+      "weight": 65,
+      "source": "wave-1 hypothesis: Binscure flood is named in runtime classes",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Binscure"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Binscure"
+        }
+      ]
+    },
+    {
+      "id": "colonial",
+      "label": "Colonial",
+      "weight": 65,
+      "source": "wave-1 hypothesis: Colonial runtime pairs carry the name",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Colonial"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Colonial"
+        }
+      ]
+    },
+    {
+      "id": "caesium",
+      "label": "Caesium",
+      "weight": 65,
+      "source": "wave-1 hypothesis: Caesium watermark text names the tool",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Caesium"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Caesium"
+        }
+      ]
+    },
+    {
+      "id": "hsguard",
+      "label": "HsGuard",
+      "weight": 60,
+      "source": "wave-1 hypothesis: HsGuard is a Scuti derivative carrying its name",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "HsGuard"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "HsGuard"
+        }
+      ]
+    },
+    {
+      "id": "jarshield",
+      "label": "JarShield",
+      "weight": 70,
+      "source": "wave-1 hypothesis: JarShield native packer classes are named",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "JarShield"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "JarShield"
+        }
+      ]
+    },
+    {
+      "id": "jvmtp",
+      "label": "JVMTP",
+      "weight": 70,
+      "source": "wave-1 hypothesis: JVMTP JNI relink classes are named",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "JVMTP"
+        },
+        {
+          "kind": "class_prefix",
+          "pattern": "JVMTP"
+        }
+      ]
+    },
+    {
+      "id": "skidfuscator-ent",
+      "label": "Skidfuscator Enterprises",
+      "weight": 60,
+      "source": "wave-1 hypothesis: Enterprises tier names itself distinctly from Community",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Skidfuscator Enterprises"
+        },
+        {
+          "kind": "string_contains",
+          "pattern": "skidfuscator.dev"
+        }
+      ]
+    },
+    {
+      "id": "aidsfuscator",
+      "label": "AidsFuscator",
+      "weight": 65,
+      "source": "wave-1 hypothesis: AidsFuscator runtime carries the name",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "AidsFuscator"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "AidsFuscator"
+        }
+      ]
+    },
+    {
+      "id": "xenonguard",
+      "label": "XenonGuard",
+      "weight": 60,
+      "source": "wave-1 hypothesis: XenonGuard runtime carries the name",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "XenonGuard"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "XenonGuard"
+        }
+      ]
+    },
+    {
+      "id": "cheatbreaker",
+      "label": "CheatBreaker",
+      "weight": 60,
+      "source": "wave-1 hypothesis: CheatBreaker obfuscator output names its tool",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "CheatBreaker"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "CheatBreaker"
+        }
+      ]
+    },
+    {
+      "id": "dprotect",
+      "label": "dProtect",
+      "weight": 55,
+      "source": "wave-1 hypothesis: dProtect (ProGuard fork) is named in output",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "dProtect"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "dProtect"
+        }
+      ]
+    },
+    {
+      "id": "obzcure",
+      "label": "Obzcure",
+      "weight": 60,
+      "source": "wave-1 hypothesis: Obzcure (formerly SpigotProtect) names itself",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Obzcure"
+        },
+        {
+          "kind": "string_contains",
+          "pattern": "SpigotProtect"
+        }
+      ]
+    },
+    {
+      "id": "protector4j",
+      "label": "Protector4J",
+      "weight": 65,
+      "source": "wave-1 hypothesis: Protector4J crypter names itself",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Protector4J"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Protector4J"
+        }
+      ]
+    },
+    {
+      "id": "classguard",
+      "label": "ClassGuard",
+      "weight": 60,
+      "source": "wave-1 hypothesis: ClassGuard native-library classes are named",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "ClassGuard"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "ClassGuard"
+        }
+      ]
+    },
+    {
+      "id": "bytecodevm",
+      "label": "BytecodeVM",
+      "weight": 70,
+      "source": "wave-1 hypothesis: BytecodeVM injects a generated VM runtime named for the tool",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "BytecodeVM"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "BytecodeVM"
+        }
+      ]
+    },
+    {
+      "id": "codeencryptor",
+      "label": "CodeEncryptor+",
+      "weight": 65,
+      "source": "wave-1 hypothesis: CodeEncryptor+ JVMTI decrypt classes are named",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "CodeEncryptor"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "CodeEncryptor"
+        }
+      ]
+    },
+    {
+      "id": "herbst",
+      "label": "Herbst",
+      "weight": 55,
+      "source": "wave-1 hypothesis: Herbst obfuscator names its runtime",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "Herbst"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "Herbst"
+        }
+      ]
+    },
+    {
+      "id": "indy",
+      "label": "InDy (invokedynamic call obfuscation)",
+      "weight": 50,
+      "source": "wave-1 hypothesis: InDy names its bootstrap classes; generic indy shapes are already covered by transforms string-decoding/indy-concat handling in decrypt",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "InDy"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "InDy"
+        }
+      ]
+    },
+    {
+      "id": "jarobfuscator",
+      "label": "JarObfuscator",
+      "weight": 65,
+      "source": "wave-1 hypothesis: JarObfuscator agent classes are named",
+      "evidence": [
+        {
+          "kind": "string_contains",
+          "pattern": "JarObfuscator"
+        },
+        {
+          "kind": "class_contains",
+          "pattern": "JarObfuscator"
         }
       ]
     }
