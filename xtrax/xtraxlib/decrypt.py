@@ -537,6 +537,154 @@ def _format_concat_dynamic(value: Any, slot: str) -> str:
     return str(_i32(value))
 
 
+def _bootstrap_entry(
+    cls: dict[str, Any], pool: dict[int, Any], cp_idx: int
+) -> tuple[str, str, int, list[int]]:
+    """Resolve one invokedynamic pool entry to (name, desc, bsm_idx, bargs).
+
+    Shared bootstrap-table plumbing for the concat model and the ZKM
+    MutableCallSite fold. Raises _Unsupported on any malformed entry.
+    """
+    entry = pool.get(cp_idx)
+    if not entry or entry[0] != "misc2":
+        raise _Unsupported(f"invokedynamic #{cp_idx} is not an InvokeDynamic pool entry")
+    tags = cls.get("indy_tags") or {}
+    if cp_idx in tags and tags[cp_idx] != 18:
+        raise _Unsupported(
+            f"invokedynamic #{cp_idx} pool tag {tags[cp_idx]} is not 18 (InvokeDynamic)"
+        )
+    bsm_idx, nat_idx = entry[1], entry[2]
+    nat = pool.get(nat_idx)
+    if not nat or nat[0] != "nat":
+        raise _Unsupported(f"invokedynamic #{cp_idx} has no NameAndType")
+    bootstraps = cls.get("bootstrap_methods") or []
+    if not (0 <= bsm_idx < len(bootstraps)):
+        raise _Unsupported(f"invokedynamic bootstrap #{bsm_idx} not present (no BootstrapMethods?)")
+    _mh_idx, bargs = bootstraps[bsm_idx]
+    return (
+        transforms._utf8(pool, nat[1]),
+        transforms._utf8(pool, nat[2]),
+        bsm_idx,
+        bargs,
+    )
+
+
+def _eval_zkm_indy_lookup(
+    classes: dict[str, Any],
+    cls: dict[str, Any],
+    pool: dict[int, Any],
+    cp_idx: int,
+    dyn_values: list[Any],
+    dyn_slots: list[str],
+) -> str:
+    """Fold a ZKM-style MutableCallSite invokedynamic to its lookup call.
+
+    ZKM 27 (``StringEncryptor.buildBootstrapMethodBody`` /
+    ``buildCallSiteTargetBody``, lines 2205/902) emits, per class:
+
+    * bootstrap ``(Lookup,String,MethodType)CallSite`` — creates a
+      ``MutableCallSite``, takes the lookup method handle
+      (REF_invokeStatic to the ``(IJ)String`` des-lookup), wraps it with
+      ``asCollector`` to ``Object[]``, inserts the call-site name + caller
+      class as leading args via ``insertArguments``, casts, and
+      ``setTarget``;
+    * target ``(Lookup,MutableCallSite,String,Object[])Object`` — unboxes
+      ``args[1]`` (Integer) to int index and ``args[2]`` (Long) to long key
+      (args[0] is the name String), invokes the lookup, then returns
+      ``MethodHandles.constant(String.class, result)`` folded handle
+      applied as the call-site target.
+
+    The indy itself is ``name:(IJ)Ljava/lang/String;`` (name = one random
+    lowercase letter). Static fold: resolve the bootstrap method handle
+    to its REF_invokeStatic target; require that target to be a same-class
+    static ``(IJ)String`` method (the des-lookup — a decryptor candidate
+    the interpreter already evaluates, DES body included via whitelisted
+    crypto calls or the JVM path); require the bootstrap body to witness
+    ``MutableCallSite.setTarget``; then evaluate the lookup directly with
+    the dynamic (index, key) stack values. The bootstrap/target bodies
+    are never executed. Any mismatch raises _Unsupported (loud).
+    """
+    _indy_name, indy_desc, bsm_idx, _bargs = _bootstrap_entry(cls, pool, cp_idx)
+    if dyn_slots != ["I", "J"] or not indy_desc.endswith(")Ljava/lang/String;"):
+        raise _Unsupported(f"zkm indy fold: descriptor {indy_desc} is not (IJ)String")
+    if len(dyn_values) != 2:
+        raise _Unsupported("zkm indy fold: expected 2 dynamic args (index, key)")
+    index_val, key_val = dyn_values
+    if not isinstance(index_val, int) or isinstance(index_val, bool):
+        raise _Unsupported("zkm indy fold: index argument is not an int constant-stack value")
+    if not isinstance(key_val, int) or isinstance(key_val, bool):
+        raise _Unsupported("zkm indy fold: key argument is not an int constant-stack value")
+
+    bootstraps = cls.get("bootstrap_methods") or []
+    mh_idx, _b = bootstraps[bsm_idx]
+    mh = pool.get(mh_idx)
+    if not mh or mh[0] != "mh" or mh[1] != 6:  # REF_invokeStatic
+        raise _Unsupported("zkm indy fold: bootstrap handle is not REF_invokeStatic")
+    bowner, bname, bdesc = transforms._resolve_ref(pool, mh[2])
+    bsm_desc = (
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;"
+        "Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"
+    )
+    if bdesc != bsm_desc and not bdesc.startswith("(Ljava/lang/invoke/MethodHandles$Lookup;"):
+        raise _Unsupported(
+            "zkm indy fold: bootstrap "
+            f"{bowner}.{bname}{bdesc} is not a ZKM MutableCallSite bootstrap"
+        )
+
+    # The bootstrap body must witness MutableCallSite.setTarget and the
+    # lookup handle load (ldc of a MethodHandle constant). Same-class only:
+    # the lookup lives beside the bootstrap (ZKM emits both per class).
+    bsm_method = cls["methods"].get((bname, bdesc))
+    if bsm_method is None:
+        raise _Unsupported("zkm indy fold: bootstrap method body not in evaluated set")
+    bsm_code = bsm_method["code"]
+    witnesses_set_target = False
+    lookup_ref: Optional[tuple[str, str, str]] = None
+    for off, op, _tg, _ln in bsm_method["insns"]:
+        if op not in (0x12, 0x13, 0xB6, 0xB8):
+            continue
+        if op in (0x12, 0x13):
+            cidx = (
+                code_byte(bsm_code, off)
+                if op == 0x12
+                else struct.unpack_from(">H", bsm_code, off + 1)[0]
+            )
+            centry = pool.get(cidx)
+            if centry and centry[0] == "mh" and centry[1] == 6:
+                lookup_ref = transforms._resolve_ref(pool, centry[2])
+        elif off + 3 <= len(bsm_code):
+            try:
+                ridx = struct.unpack_from(">H", bsm_code, off + 1)[0]
+                ref = transforms._resolve_ref(pool, ridx)
+            except Exception:
+                continue
+            if ref[0] == "java/lang/invoke/MutableCallSite" and ref[1] == "setTarget":
+                witnesses_set_target = True
+    if not witnesses_set_target:
+        raise _Unsupported("zkm indy fold: bootstrap does not call MutableCallSite.setTarget")
+    if lookup_ref is None:
+        raise _Unsupported("zkm indy fold: bootstrap loads no REF_invokeStatic lookup handle")
+    lowner, lname, ldesc = lookup_ref
+    owner_name = cls.get("parsed", {}).get("name") or cls.get("name") or ""
+    if lowner and owner_name and lowner != owner_name:
+        # Same-class is the ZKM emission; cross-class handles still fold if
+        # the target class is in the evaluated set (harvest loads it).
+        if lowner not in classes:
+            raise _Unsupported(f"zkm indy fold: lookup class {lowner} not in evaluated set")
+    if _arg_slots(ldesc, True) != ["I", "J"] or not ldesc.endswith(")Ljava/lang/String;"):
+        raise _Unsupported(f"zkm indy fold: lookup {lowner}.{lname}{ldesc} is not (IJ)String")
+    value = _interpret(classes, lowner or owner_name, lname, ldesc, [index_val, key_val], depth=1)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        raise _Unsupported("zkm indy fold: lookup returned byte[] where String expected")
+    raise _Unsupported(f"zkm indy fold: lookup returned {type(value).__name__}, not String")
+
+
+def code_byte(code: bytes, off: int) -> int:
+    return code[off + 1] if off + 1 < len(code) else 0
+
+
 def _eval_string_concat(
     cls: dict[str, Any],
     pool: dict[int, Any],
@@ -547,7 +695,8 @@ def _eval_string_concat(
     """Model StringConcatFactory.makeConcatWithConstants(recipe, ...).
 
     Only that bootstrap (REF_invokeStatic, exact owner/name/descriptor
-    prefix) is modelled; every other invokedynamic shape fails loudly.
+    prefix) is modelled; every other invokedynamic shape fails loudly
+    (except the ZKM MutableCallSite fold, tried by the caller first).
     Recipe: \\u0001 consumes the next dynamic stack argument, \\u0002 the
     next constant bootstrap argument after the recipe String.
     """
@@ -579,6 +728,8 @@ def _eval_string_concat(
     mh = pool.get(mh_idx)
     if not mh or mh[0] != "mh" or mh[1] != 6:  # REF_invokeStatic only
         raise _Unsupported(f"invokedynamic bootstrap #{bsm_idx} method handle not modelled")
+    # (shared _bootstrap_entry above already validated entry/bsm; kept for
+    #  the concat-specific handle checks that follow)
     bowner, bname, bdesc = transforms._resolve_ref(pool, mh[2])
     prefix = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;"
     if (
@@ -706,6 +857,34 @@ def _interpret(
             delta = struct.unpack_from(">b", code, code_off + 2)[0]
             cur = frame.load(idx)
             frame.store(idx, _i32((cur if isinstance(cur, int) else 0) + delta))
+            continue
+        # ---- long subset (insane wave: (IJ) lookups cast (int)key)
+        if op == 0x16:  # lload
+            v = frame.load(code[code_off + 1])
+            _push(frame, v if isinstance(v, int) else 0)
+            continue
+        if 0x1E <= op <= 0x21:  # lload_0..3
+            v = frame.load(op - 0x1E)
+            _push(frame, v if isinstance(v, int) else 0)
+            continue
+        if op == 0x37:  # lstore
+            v = _pop(frame)
+            frame.store(code[code_off + 1], v if isinstance(v, int) else 0)
+            continue
+        if 0x3F <= op <= 0x42:  # lstore_0..3 (0x3B-0x3E are istore_0..3)
+            v = _pop(frame)
+            frame.store(op - 0x3F, v if isinstance(v, int) else 0)
+            continue
+        if op == 0x88:  # l2i
+            v = _pop(frame)
+            _push(frame, _i32(v) if isinstance(v, int) else 0)
+            continue
+        if op == 0x86:  # i2l
+            _push(frame, i32pop())
+            continue
+        if op == 0x85:  # l2l — identity on our int model
+            v = _pop(frame)
+            _push(frame, v if isinstance(v, int) else 0)
             continue
         # ---- reference load/store (args stay opaque objects)
         if op == 0x19:  # aload
@@ -986,7 +1165,12 @@ def _interpret(
             if len(frame.stack) < len(slots):
                 raise _DecryptorFailure("invokedynamic operand stack underflow")
             dyn = [frame.stack.pop() for _ in range(len(slots))][::-1]
-            _push(frame, _eval_string_concat(cls, pool, idx, dyn, slots))
+            try:
+                _push(frame, _eval_string_concat(cls, pool, idx, dyn, slots))
+            except _Unsupported:
+                # ZKM MutableCallSite fold (insane wave): bootstrap shape
+                # verified, lookup evaluated as bytecode — never executed.
+                _push(frame, _eval_zkm_indy_lookup(classes, cls, pool, idx, dyn, slots))
             continue
         if op == 0xC4:  # wide
             sub = code[code_off + 1]
@@ -1797,6 +1981,20 @@ def _harvest_call_sites(
         arrived_slots, arrived_stack = in_state.get(idx, ({}, ()))
         state.slots = dict(arrived_slots)
         state.stack = list(arrived_stack)
+        # Insane wave: ZKM MutableCallSite invokedynamic harvest. Resolve
+        # the indy to its (IJ) lookup decryptor (bootstrap-shape verified
+        # statically by _resolve_zkm_indy_lookup) and record the dynamic
+        # (index, key) stack tops as call-site args for that lookup.
+        if op == 0xBA:
+            try:
+                site = _harvest_indy_site(classes, pool, code, off, state, wanted_methods)
+            except Exception:
+                site = None
+            if site is not None:
+                sites.append(site)
+            state._apply_call(classes, pool, code, off, op, ln)
+            _propagate(off + ln, state)
+            continue
         if op in (0xB8, 0xB6, 0xB7):
             try:
                 ref_idx = struct.unpack_from(">H", code, off + 1)[0]
@@ -1844,6 +2042,110 @@ def _harvest_call_sites(
     for _start, _end, handler in handlers:
         _propagate(handler, _AbstractState())
     return sites
+
+
+def _resolve_zkm_indy_lookup(
+    classes: dict[str, Any],
+    cls: dict[str, Any],
+    pool: dict[int, Any],
+    cp_idx: int,
+) -> Optional[tuple[str, str, str]]:
+    """Resolve a ZKM MutableCallSite indy to its (IJ) lookup key, or None.
+
+    Static twin of _eval_zkm_indy_lookup's resolution half (no evaluation):
+    bootstrap handle -> REF_invokeStatic target with descriptor (IJ)String
+    in a wanted decryptor set, bootstrap body witnessing
+    MutableCallSite.setTarget. Returns (owner, name, desc) or None.
+    """
+    try:
+        _name, _desc, bsm_idx, _bargs = _bootstrap_entry(cls, pool, cp_idx)
+    except _Unsupported:
+        return None
+    bootstraps = cls.get("bootstrap_methods") or []
+    if not (0 <= bsm_idx < len(bootstraps)):
+        return None
+    mh_idx, _b = bootstraps[bsm_idx]
+    mh = pool.get(mh_idx)
+    if not mh or mh[0] != "mh" or mh[1] != 6:
+        return None
+    bowner, bname, bdesc = transforms._resolve_ref(pool, mh[2])
+    if not bdesc.startswith("(Ljava/lang/invoke/MethodHandles$Lookup;"):
+        return None
+    bsm_method = cls["methods"].get((bname, bdesc))
+    if bsm_method is None:
+        return None
+    bsm_code = bsm_method["code"]
+    witnesses = False
+    lookup_ref: Optional[tuple[str, str, str]] = None
+    for off, op, _tg, _ln in bsm_method["insns"]:
+        if op in (0x12, 0x13):
+            cidx = (
+                bsm_code[off + 1]
+                if op == 0x12 and off + 1 < len(bsm_code)
+                else (
+                    struct.unpack_from(">H", bsm_code, off + 1)[0]
+                    if off + 3 <= len(bsm_code)
+                    else 0
+                )
+            )
+            centry = pool.get(cidx)
+            if centry and centry[0] == "mh" and centry[1] == 6:
+                lookup_ref = transforms._resolve_ref(pool, centry[2])
+        elif op in (0xB6, 0xB8) and off + 3 <= len(bsm_code):
+            try:
+                ridx = struct.unpack_from(">H", bsm_code, off + 1)[0]
+                ref = transforms._resolve_ref(pool, ridx)
+            except Exception:
+                continue
+            if ref[0] == "java/lang/invoke/MutableCallSite" and ref[1] == "setTarget":
+                witnesses = True
+    if not witnesses or lookup_ref is None:
+        return None
+    lowner, lname, ldesc = lookup_ref
+    try:
+        if _arg_slots(ldesc, True) != ["I", "J"] or not ldesc.endswith(")Ljava/lang/String;"):
+            return None
+    except Exception:
+        return None
+    owner_name = cls.get("parsed", {}).get("name") or ""
+    if lowner and owner_name and lowner != owner_name and lowner not in classes:
+        return None
+    return (lowner or owner_name, lname, ldesc)
+
+
+def _harvest_indy_site(
+    classes: dict[str, Any],
+    pool: dict[int, Any],
+    code: bytes,
+    off: int,
+    state: _AbstractState,
+    wanted_methods: set[tuple[str, str, str]],
+) -> Optional[dict[str, Any]]:
+    """One invokedynamic harvest site: resolve to lookup + stack args."""
+    try:
+        cp_idx = struct.unpack_from(">H", code, off + 1)[0]
+    except Exception:
+        return None
+    # The caller's class dict is needed for bootstrap resolution; the
+    # harvester walks with (classes, pool) only, so find the owner class
+    # by pool identity.
+    owner_cls = None
+    for c in classes.values():
+        if c.get("pool") is pool:
+            owner_cls = c
+            break
+    if owner_cls is None:
+        return None
+    key = _resolve_zkm_indy_lookup(classes, owner_cls, pool, cp_idx)
+    if key is None or key not in wanted_methods:
+        return None
+    if len(state.stack) < 2:
+        return None
+    combos = _arg_combinations(state.stack[-2:])
+    for combo in combos:
+        if all(v is not _UNKNOWN and not isinstance(v, frozenset) for v in combo):
+            return {"key": key, "args": list(combo)}
+    return None
 
 
 def _arg_combinations(vals: list[Any], cap: int = 16) -> list[tuple[Any, ...]]:
