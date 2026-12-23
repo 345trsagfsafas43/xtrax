@@ -177,6 +177,7 @@ def test_multi_release_precedence_respects_runtime(
     jar = write_jar(
         tmp_path / "mr.jar",
         [
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n"),
             ("mr/Main.class", class_bytes("mr/Main", 52)),
             ("META-INF/versions/9/mr/Main.class", class_bytes("mr/Main", 53)),
             ("META-INF/versions/17/mr/Main.class", class_bytes("mr/Main", 61)),
@@ -214,7 +215,10 @@ def test_multi_release_only_above_runtime_has_no_classes(
 ) -> None:
     jar = write_jar(
         tmp_path / "mr-high.jar",
-        [("META-INF/versions/21/Main.class", class_bytes("Main", 65))],
+        [
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n"),
+            ("META-INF/versions/21/Main.class", class_bytes("Main", 65)),
+        ],
     )
     monkeypatch.setenv("XTRAX_RUNTIME_MAJOR", "61")
     scan = fingerprint.scan(jar)
@@ -227,6 +231,7 @@ def test_iter_classes_uses_effective_multi_release(tmp_path: Path) -> None:
     jar = write_jar(
         tmp_path / "mr.jar",
         [
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n"),
             ("pkg/Main.class", class_bytes("pkg/Main", 52)),
             ("META-INF/versions/9/pkg/Main.class", class_bytes("pkg/Main", 53)),
         ],
@@ -240,7 +245,7 @@ def test_iter_classes_uses_effective_multi_release(tmp_path: Path) -> None:
     everything = list(classfile.iter_classes(jar, include_multi_release=True))
     assert len(everything) == 2
     entries = classfile.list_entries(jar)
-    assert [entry.is_multi_release for entry in entries] == [False, True]
+    assert [entry.is_multi_release for entry in entries] == [False, False, True]
 
 
 def test_zip_encrypted_member_is_classified_not_crash(tmp_path: Path) -> None:
@@ -265,10 +270,14 @@ def test_plan_classes_helper_directly() -> None:
         zipfile.ZipInfo("META-INF/versions/17/a/B.class"),
         zipfile.ZipInfo("META-INF/versions/9/a/B.class"),
     ]
-    plan = ziputil.plan_classes(infos, runtime_class_major=65)
+    plan = ziputil.plan_classes(infos, runtime_class_major=65, multi_release=True)
     assert len(plan.effective) == 1
     assert plan.effective[0][1] == "a/B.class"
     assert plan.multi_release_selected[0]["version"] == 17
+    # Audit XT-04: without the manifest flag versioned entries never win.
+    bare = ziputil.plan_classes(infos, runtime_class_major=65)
+    assert bare.multi_release_selected == []
+    assert len(bare.multi_release_skipped) == 2
     assert ziputil.multi_release_parts("META-INF/versions/9/x/Y.class") == (9, "x/Y.class")
     assert ziputil.multi_release_parts("META-INF/versions/x/Y.class") is None
     assert ziputil.is_module_info("META-INF/versions/17/module-info.class")

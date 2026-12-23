@@ -105,16 +105,60 @@ class ClassPlan:
     base_names: dict[int, str] = field(default_factory=dict)
 
 
+def manifest_is_multi_release(
+    infos: list[zipfile.ZipInfo], zf: Optional[zipfile.ZipFile] = None
+) -> bool:
+    """True only when the main manifest declares ``Multi-Release: true``.
+
+    Per the JAR spec, versioned entries are visible to the runtime only
+    when the main section sets that attribute; without it they are
+    ordinary files and must not shadow the base entry (audit XT-04).
+    ``zf`` is used to read the manifest when available; callers with only
+    ``infos`` (unit helpers) pass ``multi_release=True`` to plan_classes.
+    """
+    for info in infos:
+        if normalize_entry_name(info.filename) == "META-INF/MANIFEST.MF" and zf is not None:
+            try:
+                with zf.open(info, "r") as fh:
+                    raw = fh.read(1 << 20).decode("utf-8", "replace")
+            except Exception:
+                return False
+            in_main = True
+            for line in raw.splitlines():
+                if not line.strip():
+                    in_main = False
+                    continue
+                if not in_main:
+                    continue
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    if key.strip().lower() == "multi-release":
+                        return value.strip().lower() == "true"
+                elif line.startswith(" ") and in_main:
+                    continue
+            return False
+    return False
+
+
 def plan_classes(
-    infos: list[zipfile.ZipInfo], runtime_class_major: Optional[int] = None
+    infos: list[zipfile.ZipInfo],
+    runtime_class_major: Optional[int] = None,
+    *,
+    multi_release: Optional[bool] = None,
+    zf: Optional[zipfile.ZipFile] = None,
 ) -> ClassPlan:
     """Resolve duplicate names and multi-release class precedence.
 
     Only non-directory ``.class`` entries participate in selection; every
     non-directory entry participates in duplicate and unsafe-name detection.
+    Versioned entries are eligible only when the manifest declares
+    ``Multi-Release: true`` (or ``multi_release=True`` is passed by a
+    caller that already established it); otherwise they are skipped.
     """
     runtime = runtime_major() if runtime_class_major is None else runtime_class_major
     runtime_release = runtime - 44
+    if multi_release is None:
+        multi_release = manifest_is_multi_release(infos, zf)
     plan = ClassPlan()
 
     seen_names: set[str] = set()
@@ -158,7 +202,17 @@ def plan_classes(
                 if base_entry is None:
                     base_entry = (index, norm, None)
                 continue
-            if version <= runtime_release:
+            if not multi_release:
+                plan.multi_release_skipped.append(
+                    {
+                        "entry": norm,
+                        "base": base,
+                        "version": version,
+                        "runtime_major": runtime,
+                        "reason": "manifest lacks Multi-Release: true",
+                    }
+                )
+            elif version <= runtime_release:
                 eligible.append((version, index, norm))
             else:
                 plan.multi_release_skipped.append(

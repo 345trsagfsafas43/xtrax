@@ -86,7 +86,15 @@ def cmd_scan(args: argparse.Namespace) -> dict[str, Any]:
     tool_ids = paths.tool_versions(tools)
     cache = StageCache(sha, enabled=not args.no_cache)
     rules_version = fingerprint_stage.load_rules().get("version", 0)
-    key = cache.key("fingerprint", {"rules": rules_version}, tool_ids)
+    # Audit XT-14: transforms inventory is part of scan output; its version
+    # must participate in the key or a detector change serves stale results.
+    from . import transforms as _transforms_stage
+
+    key = cache.key(
+        "fingerprint",
+        {"rules": rules_version, "transforms": _transforms_stage.TRANSFORMS_VERSION},
+        tool_ids,
+    )
     slot = cache.open("fingerprint", key)
     if slot.hit:
         cached = read_json(slot.directory / "result.json", default=None)
@@ -401,12 +409,26 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
     unpack = cmd_unpack(args)
     stages = ["scan", "unpack"]
     patch: Optional[dict[str, Any]] = None
+    run_jar = getattr(args, "jar", None)
     if getattr(args, "rules", None):
         if not hasattr(args, "output"):
             args.output = None
         patch = cmd_patch(args)
         stages.append("patch")
-    decomp = cmd_decompile(args)
+        patched = patch.get("patched_jar")
+        if patched:
+            # Decompile the patched artifact, not the original input:
+            # cmd_decompile reads args.jar, so point it at the patch output.
+            run_jar = patched
+    had_jar_attr = hasattr(args, "jar")
+    orig_jar = getattr(args, "jar", None)
+    if run_jar is not None:
+        args.jar = str(run_jar)
+    try:
+        decomp = cmd_decompile(args)
+    finally:
+        if had_jar_attr:
+            args.jar = orig_jar
     stages.append("decompile")
     payload: dict[str, Any] = {
         "stage": "run",

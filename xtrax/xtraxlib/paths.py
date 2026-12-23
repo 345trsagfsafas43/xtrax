@@ -26,7 +26,8 @@ JAVA_HELPER_DIR = XTRAX_DIR / "java"
 # Bump when a tool binary or its invocation contract changes in a way that
 # should invalidate cached stage output.
 TOOLSET_VERSION = "2"
-DRIVER_VERSION = "0.1.6"
+# Audit XT-14: single source of truth — matches pyproject.toml / Cargo.toml.
+DRIVER_VERSION = "0.2.0"
 
 
 @dataclass(frozen=True)
@@ -113,13 +114,7 @@ def resolve_tools() -> dict[str, Tool]:
             "krak2",
             "Krakatau 2",
             _first_existing(
-                ROOT
-                / "vendor"
-                / "src"
-                / "Krakatau"
-                / "target"
-                / "release"
-                / "krak2.exe"
+                ROOT / "vendor" / "src" / "Krakatau" / "target" / "release" / "krak2.exe"
             ),
             "exe",
         ),
@@ -127,14 +122,7 @@ def resolve_tools() -> dict[str, Tool]:
             "breversed",
             "BReversed",
             _first_existing(
-                ROOT
-                / "vendor"
-                / "src"
-                / "BReversed"
-                / "app"
-                / "build"
-                / "libs"
-                / "app.jar"
+                ROOT / "vendor" / "src" / "BReversed" / "app" / "build" / "libs" / "app.jar"
             ),
             "java-main",
             main="xyz.breversed.BReversed",
@@ -196,8 +184,9 @@ def resolve_tools() -> dict[str, Tool]:
 def tool_versions(tools: dict[str, Tool]) -> dict[str, str]:
     """Cheap identity for the toolset used by the cache key.
 
-    Only file size and mtime are used; content hashing every jar on every run
-    would cost more than the cache saves.
+    Audit XT-14: nanosecond mtime + size. Integer-second mtime could miss a
+    same-size replacement inside one timestamp tick; content hashing every
+    jar on every run would still cost more than the cache saves.
     """
     out: dict[str, str] = {"toolset": TOOLSET_VERSION, "driver": DRIVER_VERSION}
     for key, tool in sorted(tools.items()):
@@ -207,7 +196,7 @@ def tool_versions(tools: dict[str, Tool]) -> dict[str, str]:
         try:
             if tool.path.is_file():
                 st = tool.path.stat()
-                out[key] = f"{st.st_size}:{int(st.st_mtime)}"
+                out[key] = f"{st.st_size}:{st.st_mtime_ns}"
             else:
                 out[key] = "dir"
         except OSError:
@@ -217,7 +206,7 @@ def tool_versions(tools: dict[str, Tool]) -> dict[str, str]:
     helper = JAVA_HELPER_DIR / "DiagCompile.class"
     try:
         st = helper.stat()
-        out["compile_helper"] = f"{st.st_size}:{int(st.st_mtime)}"
+        out["compile_helper"] = f"{st.st_size}:{st.st_mtime_ns}"
     except OSError:
         out["compile_helper"] = "missing"
     return out

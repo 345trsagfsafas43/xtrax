@@ -46,7 +46,7 @@ from typing import Any, Optional
 
 from . import paths, transforms, zip as ziputil
 
-DECRYPT_VERSION = 1
+DECRYPT_VERSION = 2
 
 MAX_CLASSES = 5000
 MAX_DECRYPTORS = 256
@@ -56,6 +56,15 @@ STEP_BUDGET = 200_000
 JVM_TIMEOUT_S = 20
 DECRYPT_DEADLINE_S = 300.0
 DECRYPT_DEADLINE_ENV = "XTRAX_DECRYPT_DEADLINE_S"
+# Audit XT-01: the JVM fallback executes target-controlled <clinit>/methods
+# in a forked process with the caller's OS permissions — it is NOT a sandbox
+# (no network/filesystem confinement). It is off unless the operator sets
+# XTRAX_ALLOW_JVM_DECRYPT=1 (or passes allow_jvm=True to evaluate()).
+JVM_FALLBACK_ENV = "XTRAX_ALLOW_JVM_DECRYPT"
+
+
+def _jvm_fallback_allowed() -> bool:
+    return os.environ.get(JVM_FALLBACK_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _resolve_deadline_s(deadline_s: float) -> float:
@@ -1593,7 +1602,7 @@ def _harvest(jar: Path, *, deadline: Optional[float] = None) -> dict[str, Any]:
     try:
         with ziputil_zipfile(jar) as zf:
             infos = zf.infolist()
-            plan = ziputil.plan_classes(infos)
+            plan = ziputil.plan_classes(infos, zf=zf)
             entries = [
                 info
                 for info in infos
@@ -2292,26 +2301,25 @@ public class XtraxHarness {
                 } catch (Throwable ignored) {}
                 continue;
             }
+            // Audit XT-11: exact descriptor only — falling back to the first
+            // same-name/same-arity overload can invoke the wrong method.
             Method m = null;
-            Method fallback = null;
             for (Method cand : target.getDeclaredMethods()) {
                 if (!cand.getName().equals(mn)) continue;
                 if (cand.getParameterCount() != callArgs.length) continue;
-                if (fallback == null) fallback = cand;
                 if (!wantDesc.isEmpty() && descriptor(cand).equals(wantDesc)) { m = cand; break; }
             }
-            if (m == null) m = fallback;
             if (m == null) { out.append("ERR\tno-method\n"); continue; }
             try {
                 m.setAccessible(true);
+                Class<?>[] ptypes = m.getParameterTypes();
                 for (int i = 0; i < callArgs.length; i++) {
                     String a = p[3 + i];
-                    if (a.startsWith("I")) {
-                        callArgs[i] = Integer.parseInt(a.substring(1));
-                    } else if (a.startsWith("J:")) {
+                    // Descriptor-aware decoding (audit XT-11): reflection does
+                    // not narrow Integer to byte/short/char/boolean.
+                    Class<?> pt = i < ptypes.length ? ptypes[i] : Object.class;
+                    if (a.startsWith("J:")) {
                         callArgs[i] = Long.parseLong(a.substring(2));
-                    } else if (a.startsWith("B")) {
-                        callArgs[i] = Base64.getDecoder().decode(a.substring(1));
                     } else if (a.startsWith("C[")) {
                         callArgs[i] = new String(Base64.getDecoder().decode(a.substring(2)),
                             java.nio.charset.StandardCharsets.UTF_16BE).toCharArray();
@@ -2321,6 +2329,18 @@ public class XtraxHarness {
                         int[] arr = new int[parts.length];
                         for (int j = 0; j < parts.length; j++) arr[j] = Integer.parseInt(parts[j]);
                         callArgs[i] = arr;
+                    } else if (a.startsWith("B") && pt == byte[].class) {
+                        callArgs[i] = Base64.getDecoder().decode(a.substring(1));
+                    } else if (a.startsWith("I")) {
+                        int v = Integer.parseInt(a.substring(1));
+                        if (pt == long.class) callArgs[i] = (long) v;
+                        else if (pt == byte.class) callArgs[i] = (byte) v;
+                        else if (pt == short.class) callArgs[i] = (short) v;
+                        else if (pt == char.class) callArgs[i] = (char) v;
+                        else if (pt == boolean.class) callArgs[i] = (v != 0);
+                        else if (pt == float.class) callArgs[i] = (float) v;
+                        else if (pt == double.class) callArgs[i] = (double) v;
+                        else callArgs[i] = Integer.valueOf(v);
                     } else {
                         callArgs[i] = dec(a);
                     }
@@ -2533,6 +2553,7 @@ def evaluate(
     max_classes: int = MAX_CLASSES,
     max_decryptors: int = MAX_DECRYPTORS,
     deadline_s: float = 300,
+    allow_jvm: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Evaluate decryptor candidates in ``jar``; return a facts report.
 
@@ -2542,19 +2563,27 @@ def evaluate(
     engine "none" with reason "deadline exceeded" and
     ``deadline_exceeded`` is true — small jars are unaffected.
 
+    ``allow_jvm`` gates the forked-JVM fallback (audit XT-01): the harness
+    initializes and invokes target classes in a separate process with the
+    caller's OS permissions — it is not a sandbox. Default None reads
+    ``XTRAX_ALLOW_JVM_DECRYPT``; only 1/true/yes/on enable it. When off,
+    interpreter failures stay as ``engine: "none"`` jobs.
+
     Report shape: {version, jar, decryptors_found, evaluated, jobs:[...],
-    seconds, deadline_s, deadline_exceeded}. Each job: {class, method,
-    descriptor, engine: "interpret"|"jvm",
+    seconds, deadline_s, deadline_exceeded, jvm_fallback}. Each job:
+    {class, method, descriptor, engine: "interpret"|"jvm"|"none",
     supported, ok, value, args_summary, reason?}."""
     started = time.monotonic()
     deadline_s = _resolve_deadline_s(deadline_s)
     deadline_at = started + deadline_s
     jar = Path(jar).resolve()
+    jvm_allowed = _jvm_fallback_allowed() if allow_jvm is None else bool(allow_jvm)
     report: dict[str, Any] = {
         "version": DECRYPT_VERSION,
         "stage": "decrypt",
         "jar": str(jar),
-        "engine_order": ["interpret", "jvm"],
+        "engine_order": ["interpret", "jvm"] if jvm_allowed else ["interpret"],
+        "jvm_fallback": "allowed" if jvm_allowed else "disabled",
         "decryptors_found": 0,
         "evaluated": 0,
         "jobs": [],
@@ -2712,7 +2741,26 @@ def evaluate(
                 }
             )
 
-    if pending_jvm:
+    if pending_jvm and not jvm_allowed:
+        # XT-01: interpreter could not model these; do not execute target
+        # code in a forked JVM unless the operator opted in.
+        for job in pending_jvm:
+            jobs_out.append(
+                {
+                    "class": job["class"],
+                    "method": job["method"],
+                    "descriptor": job["descriptor"],
+                    "engine": "none",
+                    "supported": False,
+                    "ok": False,
+                    "value": None,
+                    "args_summary": _args_summary(job["args"]),
+                    "provenance": job["provenance"],
+                    "reason": job["reason"]
+                    + " | jvm fallback disabled (set XTRAX_ALLOW_JVM_DECRYPT=1 to allow)",
+                }
+            )
+    elif pending_jvm:
         pending_jvm = pending_jvm[:MAX_CALL_SITES]
         harness_jobs = [
             {

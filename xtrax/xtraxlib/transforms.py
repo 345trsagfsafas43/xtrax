@@ -810,7 +810,7 @@ def _iter_class_blobs(jar: Path, max_classes: int):
         return
     with zf:
         entries = zf.infolist()
-        plan = ziputil.plan_classes(entries)
+        plan = ziputil.plan_classes(entries, zf=zf)
         class_infos = [
             info
             for info in entries
@@ -886,7 +886,7 @@ def analyze(
     try:
         with zipfile.ZipFile(jar) as zf:
             infos = zf.infolist()
-            effective = ziputil.plan_classes(infos).effective_ids
+            effective = ziputil.plan_classes(infos, zf=zf).effective_ids
             total = sum(
                 1
                 for info in infos

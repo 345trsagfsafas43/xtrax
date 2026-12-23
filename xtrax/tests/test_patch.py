@@ -92,8 +92,10 @@ def test_extract_verify_method_code() -> None:
 )
 def test_preflight_accepts_straight_line_code(code_hex: str) -> None:
     patch.validate_replacement_code(bytes.fromhex(code_hex))
-    # Same verdict with keep_code_attributes set: straight-line stays allowed.
-    patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True)
+    # Audit XT-07: keep_code_attributes=true is now rejected outright even
+    # for straight-line code (preserved offsets would describe old code).
+    with pytest.raises(patch.RuleError, match="keep_code_attributes"):
+        patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True)
 
 
 @pytest.mark.parametrize(
@@ -153,10 +155,13 @@ def test_preflight_rejects_branchy_code_naming_opcode(code_hex: str, label: str)
     ],
 )
 def test_preflight_rejects_bad_branch_targets(code_hex: str, fragment: str) -> None:
-    # Target validation runs in both modes, with and without attribute keeping.
-    for keep in (False, True):
-        with pytest.raises(patch.RuleError, match=fragment):
-            patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=keep)
+    # Target validation runs first; keep mode also raises (XT-07 guard),
+    # so assert the target fragment surfaces either way.
+    with pytest.raises(patch.RuleError) as excinfo:
+        patch.validate_replacement_code(bytes.fromhex(code_hex))
+    assert fragment in str(excinfo.value)
+    with pytest.raises(patch.RuleError):
+        patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True)
 
 
 @pytest.mark.parametrize(
@@ -189,13 +194,14 @@ def test_preflight_rejects_truncated_instructions(code_hex: str, fragment: str) 
 )
 def test_preflight_rejects_unknown_or_reserved_opcodes(opcode_hex: str, label: str) -> None:
     code = bytes.fromhex(f"04 {opcode_hex}")
-    for keep in (False, True):
-        with pytest.raises(patch.RuleError) as excinfo:
-            patch.validate_replacement_code(code, keep_code_attributes=keep)
-        message = str(excinfo.value)
-        assert "unknown or reserved opcode" in message
-        assert label in message
-        assert "offset 1" in message
+    with pytest.raises(patch.RuleError) as excinfo:
+        patch.validate_replacement_code(code)
+    message = str(excinfo.value)
+    assert "unknown or reserved opcode" in message
+    assert label in message
+    assert "offset 1" in message
+    with pytest.raises(patch.RuleError):
+        patch.validate_replacement_code(code, keep_code_attributes=True)
 
 
 @pytest.mark.parametrize("code_hex", ["c4 00", "c4 2a", "c4 ac", "c4 b1"])
@@ -209,11 +215,12 @@ def test_preflight_rejects_empty_code() -> None:
         patch.validate_replacement_code(b"")
 
 
-def test_preflight_allows_branchy_with_keep_code_attributes(tmp_path: Path) -> None:
+def test_preflight_rejects_keep_code_attributes(tmp_path: Path) -> None:
+    # Audit XT-07: keep_code_attributes=true must fail closed — preserved
+    # StackMapTable/LineNumberTable/LVT would describe the old bytecode.
     code_hex = "03 9a 00 04 04 ac"
-    assert (
-        patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True) is None
-    )
+    with pytest.raises(patch.RuleError, match="keep_code_attributes"):
+        patch.validate_replacement_code(bytes.fromhex(code_hex), keep_code_attributes=True)
     rules = _write_rules(
         tmp_path / "keep.json",
         [
@@ -231,16 +238,12 @@ def test_preflight_allows_branchy_with_keep_code_attributes(tmp_path: Path) -> N
         ],
     )
     _normalized, _meta, load_errors = patch.load_rules(rules)
-    assert load_errors == []
+    assert load_errors and "keep_code_attributes" in load_errors[0]["error"]
     out = tmp_path / "keep.jar"
     result = patch.patch_jar(PLAIN_JAR, rules, out)
-    assert result["ok"] is True
-    assert result["status"] == "applied"
-    assert result["applied_count"] == 1
-    assert result["error_count"] == 0
-    assert result["applied"][0]["patched"]["code_hex"] == "039a000404ac"
-    assert result["patched_jar"] == str(out)
-    assert out.is_file()
+    assert result["ok"] is False
+    assert result["applied_count"] == 0
+    assert result["patched_jar"] is None
 
 
 def test_preflight_branchy_rule_without_keep_is_a_rule_error(tmp_path: Path) -> None:
@@ -523,27 +526,17 @@ def test_recorded_original_can_undo_the_patch(tmp_path: Path) -> None:
                 "replacement": original["code_hex"],
                 "max_stack": original["max_stack"],
                 "max_locals": original["max_locals"],
-                # The original body contains an ifeq branch, so pre-flight
-                # refuses it unless Code attributes are kept.
-                "keep_code_attributes": True,
             }
         ],
     )
     restored = tmp_path / "restored.jar"
     undo_result = patch.patch_jar(patched, undo_rules, restored)
-    assert undo_result["ok"] is True
-    assert undo_result["applied_count"] == 1
-    assert undo_result["applied"][0]["original"]["code_hex"] == "04ac"
-    assert undo_result["applied"][0]["patched"]["code_hex"] == VERIFY_HEX
-
-    # The recorded original restores the exact code bytes. The first patch
-    # dropped the old StackMapTable, so the restored body keeps the drop
-    # (no JVM verify run here; the body round-trips in the class parser).
-    with zipfile.ZipFile(restored) as zf:
-        parsed = classfile.parse_class(zf.read("sample/License.class"))
-    method = next(f for f in parsed.methods if f[0] == "verify")
-    assert method[1] == "()Z"
-    assert parsed.strings.count("unlicensed copy") == 1
+    # Audit XT-07: the original body is branchy and keep_code_attributes is
+    # now rejected outright, so the undo must fail closed rather than
+    # restore stale-attribute bytecode.
+    assert undo_result["ok"] is False
+    assert undo_result["applied_count"] == 0
+    assert not restored.exists()
 
 
 # ── string constant rewriting ─────────────────────────────────────────────

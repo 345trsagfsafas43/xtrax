@@ -92,6 +92,12 @@ def test_run_with_rules_applies_patch_and_reports_it() -> None:
     patched = Path(patch["patched_jar"])
     assert patched.is_file()
     assert str(patched).startswith(payload["artifacts"]["work_dir"])
+    # Audit XT-02: decompile must consume the patched artifact — its work
+    # dir is keyed by the patched jar's sha, not the input's.
+    merged_dir = payload["decompile"]["merged"]["dir"]
+    patched_sha16 = patch["patched_sha256"][:16]
+    assert patched_sha16 in Path(merged_dir).parts or patched_sha16 in merged_dir
+    assert payload["decompile"]["unresolved_classes"] == 0
 
 
 def test_run_help_advertises_rules_flag() -> None:

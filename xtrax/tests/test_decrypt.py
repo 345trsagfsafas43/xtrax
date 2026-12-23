@@ -28,7 +28,8 @@ def _jar(name: str) -> Path:
 
 def test_plain_has_no_decryptors() -> None:
     result = decrypt.evaluate(_jar("plain/sample.jar"))
-    assert result["version"] == 1
+    assert result["version"] == 2
+    assert result["jvm_fallback"] == "disabled"
     assert result["stage"] == "decrypt"
     assert result["decryptors_found"] == 0
     assert result["evaluated"] == 0
@@ -37,7 +38,7 @@ def test_plain_has_no_decryptors() -> None:
 
 def test_skid_finds_decryptors() -> None:
     result = decrypt.evaluate(_jar("skidfuscator/sample-skid.jar"))
-    assert result["version"] == 1
+    assert result["version"] == 2
     assert result["stage"] == "decrypt"
     assert result["decryptors_found"] >= 1
     jobs = result["jobs"]

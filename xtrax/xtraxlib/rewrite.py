@@ -171,7 +171,7 @@ def rewrite_jar(
 
     Report: {version, stage: "rewrite", jar, out_jar, replaced,
     skipped_nonconstant, skipped_stackmap, skipped_unmatched,
-    classes_touched, seconds}. Never raises on individual bad classes
+    skipped_expansion, classes_touched, seconds}. Never raises on individual bad classes
     (counted via skipped_unmatched as a catch-all bucket is avoided —
     parse failures increment skipped_nonconstant with the class left
     untouched; see report note).
@@ -188,6 +188,7 @@ def rewrite_jar(
         "skipped_nonconstant": 0,
         "skipped_stackmap": 0,
         "skipped_unmatched": 0,
+        "skipped_expansion": 0,
         "classes_touched": 0,
         "seconds": 0.0,
     }
@@ -460,6 +461,13 @@ def _rewrite_class(
                 repl = bytes([0x12, cp_idx])
             else:
                 repl = b"\x13" + struct.pack(">H", cp_idx)
+            # Fail closed on expansion (audit XT-03): a replacement wider
+            # than its span would shift every later offset, invalidating
+            # branch targets, exception ranges, and StackMapTable frames.
+            # Python's negative-repeat yields b"" silently, so guard first.
+            if len(repl) > (end - start):
+                report["skipped_expansion"] += 1
+                continue
             # Pad with nops to the exact span width: offsets never move,
             # so StackMapTable frames and branch targets stay valid.
             repl_full = repl + b"\x00" * ((end - start) - len(repl))

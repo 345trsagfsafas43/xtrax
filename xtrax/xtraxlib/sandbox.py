@@ -123,8 +123,14 @@ class SandboxLimits:
 
 
 def _validate_limits(limits: SandboxLimits) -> None:
-    if limits.timeout_s <= 0:
-        raise ValueError("SandboxLimits.timeout_s must be positive")
+    # Audit XT-13: NaN comparisons are all false, so `<= 0` alone lets a
+    # NaN timeout through and the deadline loop never expires.
+    try:
+        _t = float(limits.timeout_s)
+    except (TypeError, ValueError):
+        raise ValueError("SandboxLimits.timeout_s must be a finite number") from None
+    if not (_t > 0) or _t != _t or _t in (float("inf"), float("-inf")):
+        raise ValueError("SandboxLimits.timeout_s must be positive and finite")
     if limits.max_memory_mb <= 0:
         raise ValueError("SandboxLimits.max_memory_mb must be positive")
     if limits.max_output_bytes < 0:
@@ -432,6 +438,12 @@ def run_sandboxed(
                     rc = proc.wait(timeout=5)
                 except Exception:
                     rc = proc.poll()
+            # Audit XT-13: final output check after exit — a burst written
+            # just before the process exited can evade the poll-loop cap.
+            if error is None:
+                _final_out = _file_size(stdout_path) + _file_size(stderr_path)
+                if _final_out > limits.max_output_bytes:
+                    error = f"output limit exceeded: {_final_out} bytes > {limits.max_output_bytes}"
         except (OSError, ValueError) as exc:
             # Target problem (missing executable, bad cwd, ...) — report, don't
             # raise. ValueError here can come from Popen arg validation.

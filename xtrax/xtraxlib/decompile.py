@@ -870,7 +870,7 @@ def jar_class_keys(jar: Path) -> set[str]:
     """
     with zipfile.ZipFile(jar) as zf:
         infos = zf.infolist()
-        plan = ziputil.plan_classes(infos)
+        plan = ziputil.plan_classes(infos, zf=zf)
         return {base[: -len(".class")] for _, base in plan.effective if base.endswith(".class")}
 
 

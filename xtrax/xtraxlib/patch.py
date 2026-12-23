@@ -10,7 +10,10 @@ Rules are JSON. Two rule kinds are supported:
     the originals), optional `keep_code_attributes` (default false; stale
     StackMapTable/LineNumberTable/LocalVariableTable are dropped because their
     offsets describe the old code), optional `optional` (default false; see
-    outcome semantics below).
+    outcome semantics below). AUDIT XT-07: `keep_code_attributes: true` is
+    now rejected outright for `method_body` rules — preserved offset-bearing
+    attributes would describe the old bytecode, and this engine cannot remap
+    them. Use straight-line bytecode (attributes dropped) instead.
 
     `replacement` is validated when the rule is loaded (see
     `validate_replacement_code`). The bytes are decoded as JVM instructions;
@@ -20,12 +23,12 @@ Rules are JSON. Two rule kinds are supported:
     rule malformed (`RuleError` -> `errors`/`load_errors`). Control-flow
     instructions (`if*` 0x99-0xA6, `ifnull`/`ifnonnull` 0xC6/0xC7, `goto` 0xA7,
     `jsr` 0xA8, `ret` 0xA9, `tableswitch` 0xAA, `lookupswitch` 0xAB, `goto_w`
-    0xC8, `jsr_w` 0xC9) are rejected unless `keep_code_attributes` is true,
-    because this engine does not generate a StackMapTable: a branchy body with
-    the old attribute table dropped fails JVM verification (`-Xverify:all`).
-    With `keep_code_attributes: true` branchy bodies are allowed (the existing
-    Code sub-attributes are preserved as-is), but instruction decoding and
-    branch targets are still validated. `athrow`, `invoke*`, field access,
+    0xC8, `jsr_w` 0xC9) are rejected, because this engine does not generate a
+    StackMapTable: a branchy body with the old attribute table dropped fails
+    JVM verification (`-Xverify:all`). `keep_code_attributes: true` is rejected
+    outright (audit XT-07): preserving offset-bearing attributes unchanged
+    would leave StackMapTable/LineNumberTable/LocalVariableTable describing
+    the old bytecode. `athrow`, `invoke*`, field access,
     `new`, `ldc*`, `wide`, and the return instructions are not control-flow
     branches and are always allowed.
 
@@ -338,11 +341,13 @@ def validate_replacement_code(code: bytes, *, keep_code_attributes: bool = False
     """Validate `method_body` replacement bytecode before the class is written.
 
     Decodes every instruction, verifies branch/switch targets land on an
-    instruction boundary inside the code array, then (unless
-    `keep_code_attributes` is true) rejects control-flow instructions, because
-    this engine drops the StackMapTable on replacement and cannot generate
-    frames for new branch targets. Raises `RuleError` (a `ValueError`) with the
-    offending opcode and offset; returns None when the code is usable.
+    instruction boundary inside the code array, then rejects control-flow
+    instructions, because this engine drops the StackMapTable on replacement
+    and cannot generate frames for new branch targets. `keep_code_attributes`
+    is accepted for call-site compatibility but a true value is now rejected
+    (audit XT-07): stale offset-bearing attributes must never survive a code
+    change. Raises `RuleError` (a `ValueError`) with the offending opcode and
+    offset; returns None when the code is usable.
     """
     insns = _decode_code(code)
     size = len(code)
@@ -360,7 +365,11 @@ def validate_replacement_code(code: bytes, *, keep_code_attributes: bool = False
                     f"{insn.offset} does not land on an instruction boundary"
                 )
     if keep_code_attributes:
-        return
+        raise RuleError(
+            "keep_code_attributes: true is unsupported (audit XT-07): preserved "
+            "StackMapTable/LineNumberTable/LocalVariableTable would describe the "
+            "old bytecode after replacement; use straight-line bytecode instead"
+        )
     for insn in insns:
         if insn.opcode in _BRANCH_OPCODES:
             raise RuleError(

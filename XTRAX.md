@@ -13,8 +13,8 @@ content-hash cached.
 
 The project was renamed from `mt`. The old `C:\Users\Daniel\Downloads\jarforge-mt`
 folder is a read-only snapshot from before the rename; do not develop there.
-The Python driver version constant still reads `0.1.6` (`paths.DRIVER_VERSION`), while
-`pyproject.toml` and the Rust crate declare `0.2.0`.
+The Python driver version constant is `0.2.0` (`paths.DRIVER_VERSION`), matching
+`pyproject.toml` and the Rust crate (audit XT-14).
 
 Main working tree: `C:\Users\Daniel\Downloads\jarforge`.
 
@@ -116,10 +116,10 @@ Per-jar artifacts live under `work/runs/<sha256[:16]>/`: `fingerprint.json`, `un
 | `patch.PATCH_VERSION` | `"1"` |
 | `unpack.UNPACK_VERSION` | `"1"` |
 | `paths.TOOLSET_VERSION` | `"2"` |
-| `paths.DRIVER_VERSION` | `"0.1.6"` |
+| `paths.DRIVER_VERSION` | `"0.2.0"` |
 | `rules/fingerprint.json` version | 1 |
 | `transforms.TRANSFORMS_VERSION` | 1 |
-| `decrypt.DECRYPT_VERSION` | 1 |
+| `decrypt.DECRYPT_VERSION` | 2 |
 | `rewrite.REWRITE_VERSION` | 1 |
 | `deflatten.DEFLATTEN_VERSION` | 1 |
 | `dump.DUMP_VERSION` | 1 |
@@ -169,15 +169,14 @@ or execute anything.
 - `method_body` — replaces a method's Code body with hex `replacement` (max 65535 bytes).
   Fields: `class`, `method`, `descriptor`, `replacement`, optional `pattern` (current body
   must equal it), `max_stack`/`max_locals` (default preserve originals), `keep_code_attributes`
-  (default false). When false, **all Code sub-attributes are dropped** — including
-  StackMapTable, LineNumberTable, LocalVariableTable — because their offsets describe the old
-  code. No StackMapTable is generated, so every `method_body` replacement is pre-flight checked
-  by `validate_replacement_code` (raises `RuleError`, a `ValueError`): it decodes the full
-  opcode length table (incl. `wide` and aligned `tableswitch`/`lookupswitch`), rejects
+  (rejected when true, audit XT-07). **All Code sub-attributes are dropped** on replacement —
+  including StackMapTable, LineNumberTable, LocalVariableTable — because their offsets describe
+  the old code. No StackMapTable is generated, so every `method_body` replacement is pre-flight
+  checked by `validate_replacement_code` (raises `RuleError`, a `ValueError`): it decodes the
+  full opcode length table (incl. `wide` and aligned `tableswitch`/`lookupswitch`), rejects
   truncated/unknown/reserved opcodes and branch targets that miss instruction boundaries, and
   rejects control-flow opcodes (`if*`, `goto(_w)`, `jsr(_w)`, `ret`, `ifnull`/`ifnonnull`,
-  switches) unless `keep_code_attributes: true`. Straight-line bodies (`04ac`, branches via
-  `athrow`, `ldc*`, `invoke*`, ...) pass without it.
+  switches). Straight-line bodies (`04ac`, branches via `athrow`, `ldc*`, `invoke*`, ...) pass.
 - `string_constant` — repoints matching `CONSTANT_String` entries at a fresh `CONSTANT_Utf8`
   holding `to` (max 65535 modified-UTF-8 bytes); other users of the old Utf8 are untouched.
   Fields: `from`, `to`, optional `class`, optional `entry`, optional `limit`.

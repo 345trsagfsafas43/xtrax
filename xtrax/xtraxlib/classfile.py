@@ -416,7 +416,7 @@ def iter_classes(
                 and ziputil.normalize_entry_name(info.filename).endswith(".class")
             ]
         else:
-            selected = ziputil.plan_classes(infos).effective
+            selected = ziputil.plan_classes(infos, zf=zf).effective
         for info, display_name in selected:
             if ziputil.is_zip_encrypted(info):
                 yield display_name, None, "read error: zip entry is encrypted"

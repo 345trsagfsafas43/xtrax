@@ -24,6 +24,9 @@ MARKER_MAGIC = b"\xca\xfe\xba\xbe"
 ARCHIVE_SUFFIXES = (".jar", ".zip", ".war", ".ear")
 
 MAX_GLOBAL_TOKENS = 400_000
+# Audit XT-05: per-class decompression cap. A class file is never legitimately
+# this large; reads past it are streamed-and-truncated, never fully buffered.
+MAX_CLASS_BYTES = 64 * 1024 * 1024
 
 
 def load_rules() -> dict[str, Any]:
@@ -216,7 +219,7 @@ def scan(jar: Path) -> dict[str, Any]:
 
     with zipfile.ZipFile(jar) as zf:
         entries = zf.infolist()
-        class_plan = ziputil.plan_classes(entries)
+        class_plan = ziputil.plan_classes(entries, zf=zf)
         for info in entries:
             name = ziputil.normalize_entry_name(info.filename)
             if info.is_dir():
@@ -241,7 +244,13 @@ def scan(jar: Path) -> dict[str, Any]:
                 )
                 continue
             try:
-                data = zf.open(info, "r").read()
+                with zf.open(info, "r") as fh:
+                    data = fh.read(MAX_CLASS_BYTES + 1)
+                if len(data) > MAX_CLASS_BYTES:
+                    parse_errors.append(
+                        {"entry": name, "error": f"class entry exceeds {MAX_CLASS_BYTES} bytes"}
+                    )
+                    continue
             except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
                 parse_errors.append({"entry": name, "error": f"read error: {exc}"})
                 continue

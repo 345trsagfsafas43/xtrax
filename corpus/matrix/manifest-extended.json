@@ -10,7 +10,7 @@
         {"stage": "scan", "path": "verdict.family", "equals": "zkm"},
         {"stage": "scan", "path": "verdict.confidence", "equals": 0.95},
         {"stage": "scan", "path": "archive.classes", "min": 882},
-        {"stage": "scan", "path": "transforms.verdict.family", "exists": false},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
         {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
       ]
     },
@@ -124,10 +124,10 @@
       "sha256": "c101bc4d9c56ad138efcff5fb3befbcf3b8587a227d979687de06cc9d2d83683",
       "expect": [
         {"stage": "scan", "path": "stage", "equals": "fingerprint"},
-        {"stage": "scan", "path": "verdict.family", "equals": "unmarked"},
-        {"stage": "scan", "path": "verdict.confidence", "equals": 0.2},
+        {"stage": "scan", "path": "verdict.family", "equals": "generic-obfuscated"},
+        {"stage": "scan", "path": "verdict.confidence", "equals": 0.8},
         {"stage": "scan", "path": "archive.classes", "min": 1177},
-        {"stage": "scan", "path": "transforms.verdict.family", "equals": "none"},
+        {"stage": "scan", "path": "transforms.verdict.family", "equals": "generic-obfuscated"},
         {"stage": "scan", "path": "class_version.newest_major", "equals": 65}
       ]
     }

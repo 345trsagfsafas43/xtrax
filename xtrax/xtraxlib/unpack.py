@@ -171,7 +171,12 @@ def _loader_insights(zf: zipfile.ZipFile, class_infos: list[zipfile.ZipInfo]) ->
     parse_errors: list[dict[str, str]] = []
     for info in class_infos:
         try:
-            raw = zf.read(info)
+            # Audit XT-05: bounded read, never materialize an unbounded entry.
+            with zf.open(info, "r") as fh:
+                raw = fh.read(MAX_INSIGHT_BYTES + 1)
+            if len(raw) > MAX_INSIGHT_BYTES:
+                parse_errors.append({"entry": info.filename, "error": "entry exceeds insight cap"})
+                continue
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
             parse_errors.append({"entry": info.filename, "error": type(exc).__name__})
             continue
@@ -343,7 +348,7 @@ def analyze(
     with zipfile.ZipFile(jar) as zf:
         manifest = _parse_manifest(zf)
         infos = [i for i in zf.infolist() if not i.is_dir()]
-        class_plan = ziputil.plan_classes(zf.infolist())
+        class_plan = ziputil.plan_classes(zf.infolist(), zf=zf)
         total_entries = len(infos)
         for info in infos:
             name = ziputil.normalize_entry_name(info.filename)
