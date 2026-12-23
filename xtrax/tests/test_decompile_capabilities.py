@@ -103,6 +103,7 @@ def _stub_cascade(
         tool_ids: dict[str, str],
         use_cache: bool = True,
         jar_keys: set[str] | None = None,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         calls.append(engine)
         return {

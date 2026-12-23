@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -127,6 +128,27 @@ def test_job_registry_coalesces_and_completes(tmp_path: Path) -> None:
     third = registry.submit("scan", _sample_jar())
     assert third["coalesced"] is False
     registry.wait(third["id"], timeout=5)
+
+
+def test_job_registry_key_includes_options(tmp_path: Path) -> None:
+    # Audit XT-10: same jar+stage with different options must NOT coalesce.
+    gate = threading.Event()
+
+    def runner(argv: list[str]) -> dict:
+        gate.wait(timeout=5)
+        return {"stage": argv[0], "ok": True}
+
+    registry = mcp.JobRegistry(tmp_path / "mcp", runner=runner)
+    jar = _sample_jar()
+    plain = registry.submit("run", jar)
+    cached = registry.submit("run", jar, ["--no-cache"])
+    assert cached["coalesced"] is False
+    assert cached["id"] != plain["id"]
+    same = registry.submit("run", jar, ["--no-cache"])
+    assert same["coalesced"] is True
+    gate.set()
+    registry.wait(plain["id"], timeout=5)
+    registry.wait(cached["id"], timeout=5)
 
 
 def test_real_scan_job_via_server(tmp_path: Path) -> None:

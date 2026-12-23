@@ -994,6 +994,7 @@ def _run_engine(
     sanitization: Optional[dict[str, str]] = None,
     sanitized_jar: Optional[Path] = None,
     sanitized_strings_untouched: int = 0,
+    generation: Optional[str] = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     stage = "decompile-" + engine
@@ -1031,14 +1032,22 @@ def _run_engine(
         # A different sanitization map must never reuse a stale engine cache.
         params["name_sanitization_sha256"] = _sanitization_hash(active_sanitization)
     key = cache.key(stage, params, tool_ids)
-    slot = cache.open(stage, key)
+    live_slot = cache.open(stage, key)
+    # Audit XT-09: with a generation, raw engine output lands in a private
+    # staging slot; it is published to live_slot on completion. A worker
+    # abandoned at the cascade deadline never touches the live tree.
+    work_slot = cache.staging(live_slot, generation) if generation else live_slot
+    slot = work_slot
     src_dir = slot.directory / "src"
     classes_dir = slot.directory / "classes"
     result_path = slot.directory / "result.json"
 
     cached: Optional[dict[str, Any]] = None
-    if use_cache and slot.hit and result_path.is_file() and src_dir.is_dir():
-        loaded = read_json(result_path, default=None)
+    # Cache hits are read from the LIVE slot (staging is write-only).
+    live_result_path = live_slot.directory / "result.json"
+    live_src_dir = live_slot.directory / "src"
+    if use_cache and live_slot.hit and live_result_path.is_file() and live_src_dir.is_dir():
+        loaded = read_json(live_result_path, default=None)
         if (
             isinstance(loaded, dict)
             and loaded.get("engine") == engine
@@ -1060,6 +1069,11 @@ def _run_engine(
     proc_output_tail = ""
     reuse_raw = False
 
+    # On a cache hit the raw tree lives in the live slot; point reads there.
+    if cached is not None:
+        src_dir = live_src_dir
+        raw_files = _java_sources(src_dir)
+        aliases = normalize.derive_aliases(src_dir, keys_for_aliases) if raw_files else {}
     if cached is not None and raw_files:
         norm_result = normalize.normalize_cached(
             cache,
@@ -1068,6 +1082,7 @@ def _run_engine(
             tool_ids,
             use_cache=use_cache,
             aliases=aliases,
+            generation=generation,
         )
         cached_norm = cached.get("normalize") if isinstance(cached.get("normalize"), dict) else {}
         cached_aliases = cached_norm.get("aliases")
@@ -1161,6 +1176,7 @@ def _run_engine(
                 tool_ids,
                 use_cache=use_cache,
                 aliases=aliases,
+                generation=generation,
             )
         normalize_summary = _normalize_summary(norm_result, aliases)
         tag = cache.jar_sha256[:16]
@@ -1230,6 +1246,12 @@ def _run_engine(
             "map_version": normalize.MAP_VERSION,
         },
     )
+    if generation:
+        # Audit XT-09: publish the completed staging tree atomically. If the
+        # caller already gave up (deadline), this worker's return value is
+        # discarded by the cascade — but the publish only happens here, on
+        # completion, never mid-write.
+        cache.publish(slot, live_slot)
     return result
 
 
@@ -1695,22 +1717,29 @@ def cascade(
     # hung the whole cascade past ENGINE_TIMEOUTS. ``util.run`` itself does
     # kill its subprocess on timeout (subprocess.run timeout), so the hang
     # is this join, not the kill. On deadline expiry, still-running engines
-    # get a timed_out result and later passes are skipped/gated; the
-    # orphaned daemon threads for those engines may share cache dirs with
-    # this process until they finish — their results are discarded.
+    # get a timed_out result and later passes are skipped/gated. Audit
+    # XT-09: each worker writes to a private per-run staging slot (its
+    # generation) and publishes atomically on completion, so an orphaned
+    # daemon can only ever finish its own staging tree — never corrupt the
+    # live cache slot the caller already moved on from.
+    run_generation = f"{cache.jar_sha256[:8]}-{int(started * 1000)}"
     done_queue: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
 
     def _engine_worker(engine_name: str) -> None:
         try:
             # Sanitization kwargs are passed only when active: existing
             # ``_run_engine`` callables/stubs keep the old call shape.
-            extra_kwargs: dict[str, Any] = {}
+            extra_kwargs: dict[str, Any] = {
+                "generation": run_generation,
+            }
             if sanitization:
-                extra_kwargs = {
-                    "sanitization": sanitization,
-                    "sanitized_jar": sanitized_jar,
-                    "sanitized_strings_untouched": sanitized_strings_untouched,
-                }
+                extra_kwargs.update(
+                    {
+                        "sanitization": sanitization,
+                        "sanitized_jar": sanitized_jar,
+                        "sanitized_strings_untouched": sanitized_strings_untouched,
+                    }
+                )
             outcome = _run_engine(
                 engine_name,
                 jar,

@@ -56,6 +56,51 @@ class StageCache:
         slot.directory.mkdir(parents=True, exist_ok=True)
         return slot.directory
 
+    def staging(self, slot: CacheSlot, generation: str) -> CacheSlot:
+        """Private per-run staging slot for a worker that may outlive its
+        caller (audit XT-09). Writes go here; ``publish`` swaps them in.
+        """
+        return CacheSlot(
+            stage=slot.stage,
+            directory=slot.directory.parent / f".staging-{slot.stage}-{generation}",
+            key=slot.key,
+            hit=False,
+        )
+
+    def publish(self, staging_slot: CacheSlot, slot: CacheSlot) -> None:
+        """Atomically replace ``slot.directory`` with the staging tree.
+
+        A rename swap: the old tree is moved aside, the staging tree moved
+        in, the old tree deleted. A caller that gave up waiting simply
+        never publishes, so its orphaned worker cannot corrupt the live
+        slot — the staged tree is discarded on the next publish/cleanup.
+        """
+        if not self.enabled:
+            return
+        src = staging_slot.directory
+        if not src.is_dir():
+            return
+        dst = slot.directory
+        aside = dst.parent / f".stale-{dst.name}-{staging_slot.key[:8]}"
+        if aside.exists():
+            shutil.rmtree(aside, ignore_errors=True)
+        if dst.exists():
+            dst.rename(aside)
+        try:
+            src.rename(dst)
+        except OSError:
+            # Cross-device or racing rename: fall back to a copy, then the
+            # live slot still never holds a half-written tree from staging.
+            if dst.exists():
+                dst.rename(aside)
+            shutil.copytree(src, dst)
+        shutil.rmtree(src, ignore_errors=True)
+        shutil.rmtree(aside, ignore_errors=True)
+
+    def discard(self, slot: CacheSlot) -> None:
+        """Remove a staging slot's tree (deadline-abandoned worker)."""
+        shutil.rmtree(slot.directory, ignore_errors=True)
+
     def commit(self, slot: CacheSlot, meta: Optional[dict[str, Any]] = None) -> None:
         if not self.enabled:
             return

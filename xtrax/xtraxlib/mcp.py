@@ -3,7 +3,7 @@
 Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (the MCP stdio
 transport). Long stages (``scan`` / ``unpack`` / ``run`` / ``verify``) are
 executed as background CLI jobs so an MCP client never blocks for minutes.
-Jobs with the same ``stage:sha256`` key coalesce while active.
+Jobs with the same ``stage:sha256:extra`` key coalesce while active.
 
 Tools exposed::
 
@@ -38,6 +38,10 @@ MAX_STDERR_TAIL = 16_384
 MAX_RESULT_CHARS = 200_000
 MAX_WAIT_SECONDS = 30.0
 MAX_SOURCE_LINES = 400
+# Audit XT-15: bounded retention — completed jobs expire instead of growing
+# the in-memory table (and their persisted JSON) without bound.
+MAX_RETAINED_JOBS = 200
+JOB_TTL_SECONDS = 3600.0
 
 Runner = Callable[[list[str]], dict[str, Any]]
 
@@ -109,7 +113,10 @@ class JobRegistry:
         key = coalesce_key
         if key is None:
             try:
-                key = f"{stage}:{sha256_file(jar)}"
+                # Audit XT-10: options change output (engine, --extract,
+                # --dir, cache use), so they must join the coalescing key —
+                # same stage+jar with different extra is a different job.
+                key = f"{stage}:{sha256_file(jar)}:{'|'.join(extra or [])}"
             except OSError:
                 key = None
         with self._lock:
@@ -210,6 +217,27 @@ class JobRegistry:
                 self._persist(job)
                 if self._by_key.get(str(job.get("key"))) == job_id:
                     self._by_key.pop(str(job.get("key")), None)
+                self._prune_locked()
+
+    def _prune_locked(self) -> None:
+        """Expire finished jobs past TTL / retention cap. Caller holds lock.
+
+        Persisted job JSON under jobs_dir is removed with the record so the
+        on-disk table cannot grow without bound either (audit XT-15).
+        """
+        now = time.time()
+        finished = [j for j in self._jobs.values() if j["status"] in ("done", "error")]
+        finished.sort(key=lambda j: j["created"])
+        excess = max(0, len(finished) - MAX_RETAINED_JOBS)
+        for job in finished:
+            ended = job.get("ended") or 0
+            stale = ended > 0 and (now - ended) > JOB_TTL_SECONDS
+            if stale or finished.index(job) < excess:
+                self._jobs.pop(job["id"], None)
+                try:
+                    (self.jobs_dir / f"{job['id']}.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # ── queries ─────────────────────────────────────────────────────────
 

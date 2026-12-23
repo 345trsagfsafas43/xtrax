@@ -271,6 +271,7 @@ def test_cascade_under_limits_runs_stub_engine(
         tool_ids: dict[str, str],
         use_cache: bool = True,
         jar_keys: set[str] | None = None,
+        **kwargs: object,
     ) -> dict:
         calls.append(engine)
         return {

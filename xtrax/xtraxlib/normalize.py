@@ -573,8 +573,15 @@ def normalize_cached(
     tool_ids: dict[str, str],
     use_cache: bool = True,
     aliases: Optional[dict[str, dict[str, str]]] = None,
+    generation: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Normalize src_dir under cache stage ``normalize-<tag>``."""
+    """Normalize src_dir under cache stage ``normalize-<tag>``.
+
+    ``generation`` (audit XT-09): when given, writes go to a private
+    staging slot and are published to the live slot only on completion,
+    so a deadline-abandoned daemon worker cannot corrupt the live tree.
+    The returned result carries ``_published`` (False while staged).
+    """
     started = time.monotonic()
     src_dir = Path(src_dir).resolve()
     stage = "normalize-" + tag
@@ -608,6 +615,28 @@ def normalize_cached(
             return cached
 
     dest = slot.directory / "src"
+    if generation:
+        staged = cache.staging(slot, generation)
+        cache.begin(staged)
+        dest = staged.directory / "src"
+        result = normalize_tree(src_dir, dest, aliases=aliases)
+        maps = result.pop("maps")
+        result["cached"] = False
+        result["map"] = str(staged.directory / "map.json")
+        write_json(
+            staged.directory / "map.json",
+            {"map_version": MAP_VERSION, "revision": REVISION, **maps},
+        )
+        write_json(staged.directory / "result.json", result)
+        cache.commit(staged, {"source": tag, "files": result["files"]})
+        # Publish now: this call completed synchronously, so the live slot
+        # can take the staged tree atomically.
+        cache.publish(staged, slot)
+        result["map"] = str(slot.directory / "map.json")
+        result["dir"] = str(slot.directory / "src")
+        result["_published"] = True
+        result["_staged_slot"] = None
+        return result
     cache.begin(slot)
     result = normalize_tree(src_dir, dest, aliases=aliases)
     maps = result.pop("maps")

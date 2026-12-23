@@ -504,7 +504,7 @@ def cmd_run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _JsonArgumentParser(
         prog="xtrax", description="Multitool driver for obfuscated jar recovery."
     )
     parser.add_argument("--verbose", action="store_true", help="progress lines on stderr")
@@ -633,9 +633,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class _JsonArgumentParser(argparse.ArgumentParser):
+    """Audit XT-06: usage errors emit the JSON envelope, not stderr prose.
+
+    ``--help`` stays human-readable prose (the one documented exception);
+    unknown flags / missing args / bad values go through the same
+    ``{"stage", "error"}`` shape as runtime failures, exit 1.
+    """
+
+    def error(self, message: str) -> None:  # noqa: D102 - argparse hook
+        stage = "fingerprint"
+        argv = sys.argv[1:]
+        for token in argv:
+            if token in STAGE_NAMES or token == "scan":
+                stage = "fingerprint" if token == "scan" else token
+                break
+            if token.startswith("-"):
+                continue
+        print(message, file=sys.stderr)
+        _emit({"stage": stage, "error": f"usage: {message}"})
+        raise SystemExit(1)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # --help exits 0 via argparse prose; usage errors already emitted
+        # JSON through _JsonArgumentParser.error. Preserve both codes.
+        return int(exc.code or 0)
     if not hasattr(args, "no_cache"):
         args.no_cache = False
     if not hasattr(args, "no_scan"):

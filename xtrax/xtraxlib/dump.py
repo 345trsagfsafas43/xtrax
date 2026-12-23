@@ -469,10 +469,15 @@ def dump_jar(
     """
     started = time.monotonic()
     jar_path = Path(jar).expanduser().resolve()
+    # Audit XT-08: temp dirs owned by this call are removed in the finally
+    # below; an explicit out_dir is caller-owned and is never deleted.
+    owned_temps: list[Path] = []
     if out_dir is not None:
         out_path = Path(out_dir).expanduser().resolve()
     else:
-        out_path = Path(tempfile.mkdtemp(prefix="xtrax-dump-"), "classes").resolve()
+        _dump_tmp = Path(tempfile.mkdtemp(prefix="xtrax-dump-"))
+        owned_temps.append(_dump_tmp)
+        out_path = (_dump_tmp / "classes").resolve()
     report: dict[str, Any] = {
         "version": DUMP_VERSION,
         "stage": "dump",
@@ -513,6 +518,14 @@ def dump_jar(
             elif report["returncode"] not in (0, None):
                 report["failure"] = "target-crash"
         report["seconds"] = round(time.monotonic() - started, 3)
+        # Audit XT-08: owned temp dirs (default out_dir, agent build dir)
+        # are removed here on every finish() path; caller-owned out_dir
+        # is never listed in owned_temps.
+        for _tmp in owned_temps:
+            try:
+                shutil.rmtree(_tmp, ignore_errors=True)
+            except Exception:
+                pass
         return report
 
     if not jar_path.is_file():
@@ -554,6 +567,7 @@ def dump_jar(
         return finish()
 
     agent_tmp = Path(tempfile.mkdtemp(prefix="xtrax-agent-"))
+    owned_temps.append(agent_tmp)
     try:
         agent_jar = _build_agent_jar(javac, agent_tmp)
     except Exception as exc:  # noqa: BLE001 - reported, never raised
